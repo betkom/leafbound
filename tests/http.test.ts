@@ -85,6 +85,20 @@ try {
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type") || "", /^text\/html\b/);
     assert.equal(response.headers.get("content-disposition"), null);
+    const directives = new Map(
+      (response.headers.get("content-security-policy") || "")
+        .split(";")
+        .map((directive) => {
+          const [name, ...sources] = directive.trim().split(/\s+/);
+          return [name, sources];
+        }),
+    );
+    const imageSources = directives.get("img-src") || [];
+    for (const host of ["https://covers.openlibrary.org", "https://archive.org", "https://*.archive.org"])
+      assert.ok(imageSources.includes(host), `Cover redirect host ${host} must be allowed`);
+    assert.ok(!imageSources.includes("*") && !imageSources.includes("https:"));
+    assert.deepEqual(directives.get("script-src"), ["'self'"]);
+    assert.deepEqual(directives.get("connect-src"), ["'self'"]);
     assert.match(await response.text(), /<!doctype html>/);
   }
   const stylesheet = await fetch(origin + "/assets/test.css");
