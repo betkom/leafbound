@@ -1,13 +1,19 @@
-import { env } from "cloudflare:workers";
-import { drizzle } from "drizzle-orm/d1";
-import * as schema from "./schema";
-
-export function getDb() {
-  if (!env.DB) {
-    throw new Error(
-      "Cloudflare D1 binding `DB` is unavailable. Set the `d1` field in .openai/hosting.json to `DB` or let your control plane inject the real binding values before using the database.",
-    );
-  }
-
-  return drizzle(env.DB, { schema });
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+let database: DatabaseSync | undefined;
+export function getDb(): DatabaseSync {
+  if (database) return database;
+  const filename =
+    process.env.DATABASE_PATH || path.resolve("data/leafbound.db");
+  mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  database = new DatabaseSync(filename);
+  database.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS accounts(id TEXT PRIMARY KEY,email TEXT UNIQUE NOT NULL,name TEXT NOT NULL,password_hash TEXT NOT NULL,created_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,expires_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS reader_profiles(user_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,preferences TEXT NOT NULL,entries TEXT NOT NULL,custom_books TEXT NOT NULL DEFAULT '[]',updated_at TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS login_attempts(key TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS agent_cache(key TEXT PRIMARY KEY,answer TEXT NOT NULL,expires_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS agent_usage(user_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);`);
+  return database;
 }

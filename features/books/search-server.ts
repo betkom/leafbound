@@ -1,17 +1,16 @@
+import { classifyCollections } from "./collections";
 import { catalog, type Book } from "./catalog";
-import { env } from "cloudflare:workers";
 export async function searchBooks(
   query: string,
   country = "CA",
 ): Promise<{ books: Book[]; notice?: string }> {
   const local = catalog.filter((b) =>
-    `${b.title} ${b.author} ${b.genre} ${b.tags.join(" ")}`
+    `${b.title} ${b.author} ${b.genre} ${(b.collections || []).join(" ")} ${b.tags.join(" ")}`
       .toLowerCase()
       .includes(query.toLowerCase()),
   );
   try {
-    const key = (env as unknown as { GOOGLE_BOOKS_API_KEY?: string })
-      .GOOGLE_BOOKS_API_KEY;
+    const key = process.env.GOOGLE_BOOKS_API_KEY;
     const url = new URL("https://www.googleapis.com/books/v1/volumes");
     url.search = new URLSearchParams({
       q: query,
@@ -65,6 +64,11 @@ export async function searchBooks(
         author: (v.authors || ["Unknown author"]).join(", ").slice(0, 240),
         isbn,
         genre,
+        collections: classifyCollections(
+          (v.authors || []).join(", "),
+          genre,
+          categories,
+        ),
         tags: [],
         description: (
           v.description ||
@@ -135,6 +139,11 @@ export async function searchBooks(
             .slice(0, 240),
           isbn,
           genre,
+          collections: classifyCollections(
+            (doc.author_name || []).join(", "),
+            genre,
+            subjects,
+          ),
           tags: [],
           description:
             "Discovered through Open Library. Detailed themes and a synopsis are not available here yet. Add this book to your shelf and share what you thought.",

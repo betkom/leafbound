@@ -2,9 +2,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Compass,
-  Bookmark,
-  SlidersHorizontal,
   Search,
   Sparkles,
   Plus,
@@ -17,9 +14,7 @@ import {
   MessageCircle,
   Send,
   Leaf,
-  Library,
   Heart,
-  Menu,
   ExternalLink,
   LoaderCircle,
   Trash2,
@@ -27,16 +22,24 @@ import {
   LogOut,
   CheckCircle2,
 } from "lucide-react";
-import { catalog, genres, type Book, type Format } from "./catalog";
+import {
+  catalog,
+  discoveryCategories as genres,
+  type Book,
+  type Format,
+} from "./catalog";
 import {
   defaults,
   recommend,
   assess,
   tasteWeights,
   allBooks,
+  normalizeProfile,
   type Profile,
   type Entry,
 } from "./recommendations";
+import { matchesCategory } from "./collections";
+import StoryWorld from "./story-world";
 const moods = [
   "hopeful",
   "reflective",
@@ -120,7 +123,6 @@ export default function BookApp({ name }: { name: string }) {
     [genre, setGenre] = useState("All books"),
     [selected, setSelected] = useState<Book | null>(null),
     [chat, setChat] = useState(false),
-    [nav, setNav] = useState(false),
     [aiAvailable, setAiAvailable] = useState(false),
     [modalTab, setModalTab] = useState("About the book"),
     [offerFormat, setOfferFormat] = useState<Format>("Paperback"),
@@ -144,7 +146,7 @@ export default function BookApp({ name }: { name: string }) {
     setLoadError("");
     try {
       const d = await api<{ profile: Profile }>("/api/profile");
-      setProfile(d.profile);
+      setProfile(normalizeProfile(d.profile));
       setReady(true);
     } catch (e) {
       setLoadError((e as Error).message);
@@ -225,7 +227,7 @@ export default function BookApp({ name }: { name: string }) {
       bookId: book.id,
       status: "saved",
       rating: 0,
-      format: profile.preferences.format,
+      format: profile.preferences.formats[0],
       note: "",
       ...old,
       ...patch,
@@ -299,9 +301,9 @@ export default function BookApp({ name }: { name: string }) {
           : recommended.map((r) => r.book);
     return source.filter(
       (b) =>
-        (genre === "All books" || b.genre === genre) &&
+        matchesCategory(b, genre) &&
         ((view === "Discover" && searchResults.some((x) => x.id === b.id)) ||
-          `${b.title} ${b.author} ${b.genre} ${b.tags.join(" ")}`
+          `${b.title} ${b.author} ${b.genre} ${(b.collections || []).join(" ")} ${b.tags.join(" ")}`
             .toLowerCase()
             .includes(query.toLowerCase())),
     );
@@ -329,7 +331,7 @@ export default function BookApp({ name }: { name: string }) {
     setModalTab(tab);
     setPrices(null);
     setPriceError("");
-    setOfferFormat(profile.preferences.format);
+    setOfferFormat(profile.preferences.formats[0]);
   }
   useEffect(() => {
     if (!selected || modalTab !== "Compare formats") return;
@@ -399,112 +401,54 @@ export default function BookApp({ name }: { name: string }) {
   const busy = !ready || saving;
   return (
     <div className="app-shell">
-      <aside className={`sidebar ${nav ? "open" : ""}`}>
+      <header className="sidebar">
         <a href="/" className="brand">
-          <span className="brand-mark">
-            <BookOpen size={23} />
-          </span>
-          leafbound<span className="brand-dot">.</span>
+          leafbound.
         </a>
-        <button
-          className="mobile-close icon-button"
-          aria-label="Close navigation"
-          onClick={() => setNav(false)}
-        >
-          <X />
-        </button>
-        <div className="sidebar-label">YOUR READING CORNER</div>
-        <nav>
-          {[
-            { name: "Discover", icon: Compass },
-            { name: "My shelf", icon: Bookmark },
-            { name: "My taste", icon: SlidersHorizontal },
-          ].map((item) => (
+        <nav aria-label="Main navigation">
+          {["Discover", "My shelf", "My taste"].map((item) => (
             <button
-              key={item.name}
-              className={`nav-item ${view === item.name ? "active" : ""}`}
+              key={item}
+              className={`nav-item ${view === item ? "active" : ""}`}
+              aria-current={view === item ? "page" : undefined}
               onClick={() => {
-                setView(item.name);
-                setNav(false);
+                setView(item);
                 setQuery("");
                 setGenre("All books");
               }}
             >
-              <item.icon size={20} />
-              {item.name}
-              {item.name === "My shelf" && profile.entries.length > 0 && (
+              {item}
+              {item === "My shelf" && profile.entries.length > 0 && (
                 <span className="nav-count">{profile.entries.length}</span>
               )}
             </button>
           ))}
-        </nav>
-        <div className="sidebar-divider" />
-        <button
-          className="nav-item"
-          onClick={() => {
-            setChat(true);
-            setNav(false);
-          }}
-        >
-          <Sparkles size={20} />
-          Ask Leaf<span className="small-tag">AGENT</span>
-        </button>
-        <div className="sidebar-note">
-          <div className="little-leaf">
-            <Leaf size={22} />
-          </div>
-          <h3>
-            A little more you,
-            <br />
-            with every book.
-          </h3>
-          <p>Rate what you read. Leaf gets to know your kind of story.</p>
-          <button onClick={() => setView("My taste")}>
-            Explore your taste <ChevronRight size={15} />
+          <button className="nav-item ask-nav" onClick={() => setChat(true)}>
+            Ask Leaf
           </button>
-        </div>
+        </nav>
         <div className="profile-nav">
-          <span className="avatar">{name.slice(0, 1).toUpperCase()}</span>
-          <div>
-            <strong>{name === "reader" ? "Your reading space" : name}</strong>
-            <span>Personal library</span>
-          </div>
+          <button
+            className="profile-name"
+            onClick={() => setView("My taste")}
+            aria-label="Open your taste preferences"
+          >
+            Hello, {name}
+          </button>
           <a
-            href="/signout-with-chatgpt?return_to=%2F"
-            target="_top"
+            href="/"
             aria-label="Sign out"
+            onClick={async (e) => {
+              e.preventDefault();
+              await fetch("/api/logout", { method: "POST" });
+              location.reload();
+            }}
           >
             <LogOut size={17} />
           </a>
         </div>
-      </aside>
+      </header>
       <div className="main-shell">
-        <header className="topbar">
-          <div className="breadcrumb">
-            <button
-              className="mobile-menu icon-button"
-              aria-label="Open navigation"
-              onClick={() => setNav(true)}
-            >
-              <Menu />
-            </button>
-            <span>Your reading corner</span>
-            <ChevronRight size={14} />
-            <strong>{view}</strong>
-          </div>
-          <div className="topbar-actions">
-            <span className="private-label">
-              <Library size={15} />A space for your stories
-            </span>
-            <button
-              className="avatar small"
-              aria-label="Open your taste preferences"
-              onClick={() => setView("My taste")}
-            >
-              {name.slice(0, 1).toUpperCase()}
-            </button>
-          </div>
-        </header>
         <main>
           <div className="page-heading">
             <div>
@@ -517,10 +461,10 @@ export default function BookApp({ name }: { name: string }) {
               </div>
               <h1>
                 {view === "Discover"
-                  ? "Your next good book is here."
+                  ? "Your next good book."
                   : view === "My shelf"
-                    ? "A shelf full of possibilities."
-                    : "Every book says something."}
+                    ? "A shelf full of stories."
+                    : "Your kind of story."}
               </h1>
               <p>
                 {view === "Discover"
@@ -530,13 +474,6 @@ export default function BookApp({ name }: { name: string }) {
                     : "Tell Leaf what you love. Your recommendations will grow with you."}
               </p>
             </div>
-            <button
-              className="button agent-button"
-              onClick={() => setChat(true)}
-            >
-              <Sparkles size={17} />
-              Ask Leaf
-            </button>
           </div>
           {loadError && (
             <div className="alert" role="alert">
@@ -558,7 +495,7 @@ export default function BookApp({ name }: { name: string }) {
           )}
           {view === "Discover" && (
             <>
-              <section className="featured">
+              <section className="featured" aria-label="Your featured book">
                 <div className="feature-copy">
                   <div className="feature-label">
                     <Sparkles size={16} />
@@ -602,8 +539,8 @@ export default function BookApp({ name }: { name: string }) {
                   </div>
                 </div>
                 <div className="feature-art">
-                  <div className="orbit orbit-one" />
-                  <div className="orbit orbit-two" />
+                  <StoryWorld className="feature-world" caption={false} />
+
                   <div className="feature-cover-wrap">
                     <Cover
                       key={featured.id}
@@ -611,9 +548,10 @@ export default function BookApp({ name }: { name: string }) {
                       className="hero-cover"
                     />
                   </div>
-                  <span className="feature-art-caption">
-                    ONE MORE CHAPTER KIND OF BOOK.
-                  </span>
+                  <div className="feature-art-caption">
+                    <span>One more</span>
+                    <span>chapter.</span>
+                  </div>
                 </div>
               </section>
               <section className="taste-strip">
@@ -652,7 +590,7 @@ export default function BookApp({ name }: { name: string }) {
                   </h2>
                   <p>
                     {view === "My shelf"
-                      ? `${profile.entries.length} books in your corner of the world.`
+                      ? `${profile.entries.length} ${profile.entries.length === 1 ? "book" : "books"} in your corner of the world.`
                       : "Stories to match your mood, and a few to surprise you."}
                   </p>
                 </div>
@@ -680,15 +618,22 @@ export default function BookApp({ name }: { name: string }) {
                       <button
                         key={t}
                         className={`filter ${shelfTab === t ? "selected" : ""}`}
+                        aria-pressed={shelfTab === t}
                         onClick={() => setShelfTab(t)}
                       >
                         {t}
                       </button>
                     ))
-                  : ["All books", ...genres.slice(0, 5)].map((g) => (
+                  : [
+                      "All books",
+                      "African fiction",
+                      "African authors",
+                      ...genres.slice(0, 3),
+                    ].map((g) => (
                       <button
                         key={g}
                         className={`filter ${genre === g ? "selected" : ""}`}
+                        aria-pressed={genre === g}
                         onClick={() => setGenre(g)}
                       >
                         {g}
@@ -698,17 +643,30 @@ export default function BookApp({ name }: { name: string }) {
                   <select
                     aria-label="More genres"
                     value={
-                      ["Romance", "Nonfiction"].includes(genre) ? genre : ""
+                      [
+                        "Fantasy",
+                        "Mystery",
+                        "Memoir",
+                        "Romance",
+                        "Nonfiction",
+                      ].includes(genre)
+                        ? genre
+                        : ""
                     }
                     onChange={(e) => setGenre(e.target.value || "All books")}
                   >
                     <option value="">More genres</option>
+                    <option>Fantasy</option>
+                    <option>Mystery</option>
+                    <option>Memoir</option>
                     <option>Nonfiction</option>
                     <option>Romance</option>
                   </select>
                 )}
                 <span className="result-count">
-                  {searching ? "Searching…" : `${display.length} books`}
+                  {searching
+                    ? "Searching…"
+                    : `${display.length} ${display.length === 1 ? "book" : "books"}`}
                 </span>
               </div>
               {searchNotice && (
@@ -722,10 +680,7 @@ export default function BookApp({ name }: { name: string }) {
                     entry = profile.entries.find((e) => e.bookId === b.id);
                   return (
                     <article className="book-card" key={b.id}>
-                      <div
-                        className="book-art"
-                        style={{ background: `${b.color}13` }}
-                      >
+                      <div className="book-art">
                         <button
                           className="cover-button"
                           onClick={() => openBook(b)}
@@ -821,7 +776,7 @@ export default function BookApp({ name }: { name: string }) {
             <div className="taste-layout">
               <div className="preferences">
                 <section className="settings-section">
-                  <h2>Your kind of story</h2>
+                  <h2>Your genres and collections</h2>
                   <p>
                     Choose the genres you reach for. You can change these
                     anytime.
@@ -832,6 +787,7 @@ export default function BookApp({ name }: { name: string }) {
                         disabled={busy}
                         key={g}
                         className={`choice ${profile.preferences.genres.includes(g) ? "chosen" : ""}`}
+                        aria-pressed={profile.preferences.genres.includes(g)}
                         onClick={() =>
                           save({
                             ...profile,
@@ -863,6 +819,7 @@ export default function BookApp({ name }: { name: string }) {
                         disabled={busy}
                         key={m}
                         className={`choice ${profile.preferences.moods.includes(m) ? "chosen" : ""}`}
+                        aria-pressed={profile.preferences.moods.includes(m)}
                         onClick={() =>
                           save({
                             ...profile,
@@ -899,6 +856,7 @@ export default function BookApp({ name }: { name: string }) {
                         disabled={busy}
                         key={m}
                         className={`choice ${profile.preferences.avoid.includes(m) ? "chosen" : ""}`}
+                        aria-pressed={profile.preferences.avoid.includes(m)}
                         onClick={() =>
                           save({
                             ...profile,
@@ -920,26 +878,46 @@ export default function BookApp({ name }: { name: string }) {
                 </section>
                 <section className="settings-section">
                   <h2>Make yourself comfortable</h2>
-                  <label className="field-label">
-                    Your preferred format
-                    <select
-                      disabled={busy}
-                      value={profile.preferences.format}
-                      onChange={(e) =>
-                        save({
-                          ...profile,
-                          preferences: {
-                            ...profile.preferences,
-                            format: e.target.value as Format,
-                          },
-                        })
-                      }
-                    >
+                  <fieldset className="format-preferences">
+                    <legend>Your preferred formats</legend>
+                    <p>Choose all the ways you enjoy a book.</p>
+                    <div className="choice-grid">
                       {formats.map((f) => (
-                        <option key={f}>{f}</option>
+                        <label
+                          className={`format-choice ${profile.preferences.formats.includes(f) ? "chosen" : ""}`}
+                          key={f}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={profile.preferences.formats.includes(f)}
+                            disabled={
+                              busy ||
+                              (profile.preferences.formats.length === 1 &&
+                                profile.preferences.formats.includes(f))
+                            }
+                            onChange={() =>
+                              save({
+                                ...profile,
+                                preferences: {
+                                  ...profile.preferences,
+                                  formats: profile.preferences.formats.includes(
+                                    f,
+                                  )
+                                    ? profile.preferences.formats.filter(
+                                        (x) => x !== f,
+                                      )
+                                    : [...profile.preferences.formats, f],
+                                },
+                              })
+                            }
+                          />
+                          <FormatIcon format={f} />
+                          {f}
+                        </label>
                       ))}
-                    </select>
-                  </label>
+                    </div>
+                    <small>Keep at least one format selected.</small>
+                  </fieldset>
                   <label className="field-label">
                     Bookshop region
                     <select
@@ -987,8 +965,8 @@ export default function BookApp({ name }: { name: string }) {
                       Use AI conversations with Leaf
                       <small>
                         {aiAvailable
-                          ? "When you ask Leaf, your preferences, ratings, notes, and recent conversation are sent to OpenAI to answer. Responses are requested without API storage."
-                          : "AI conversations need an OpenAI connection. Personalized recommendations already work with your ratings."}
+                          ? "When you ask Leaf, your preferences, ratings, notes, and recent conversation are sent to the configured AI provider to answer. Choose a local model to keep this processing on your own server."
+                          : "AI conversations need a configured model. Personalized recommendations already work with your ratings."}
                       </small>
                     </span>
                   </label>
@@ -1010,6 +988,33 @@ export default function BookApp({ name }: { name: string }) {
                     <Download size={16} />
                     Export my reading profile
                   </button>
+                  <label className="button secondary import-profile">
+                    Import reading profile
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      disabled={busy}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          if (file.size > 1500000)
+                            throw Error(
+                              "Choose a reading profile smaller than 1.5 MB.",
+                            );
+                          await save(
+                            normalizeProfile(JSON.parse(await file.text())),
+                          );
+                        } catch {
+                          setError(
+                            "This reading profile could not be imported. Choose a valid Leafbound profile export.",
+                          );
+                        } finally {
+                          e.target.value = "";
+                        }
+                      }}
+                    />
+                  </label>
                 </section>
               </div>
               <aside className="taste-summary">
@@ -1030,11 +1035,13 @@ export default function BookApp({ name }: { name: string }) {
                 <div className="summary-stats">
                   <div>
                     <strong>{rated.length}</strong>
-                    <span>books rated</span>
+                    <span>{rated.length === 1 ? "book" : "books"} rated</span>
                   </div>
                   <div>
                     <strong>{finished.length}</strong>
-                    <span>books finished</span>
+                    <span>
+                      {finished.length === 1 ? "book" : "books"} finished
+                    </span>
                   </div>
                 </div>
                 <p className="summary-tip">
@@ -1402,7 +1409,7 @@ export default function BookApp({ name }: { name: string }) {
                       disabled={busy}
                       value={
                         profile.entries.find((e) => e.bookId === selected.id)
-                          ?.format || profile.preferences.format
+                          ?.format || profile.preferences.formats[0]
                       }
                       onChange={(e) =>
                         update(selected, { format: e.target.value as Format })
@@ -1574,7 +1581,7 @@ export default function BookApp({ name }: { name: string }) {
                 {aiAvailable
                   ? profile.preferences.aiConsent
                     ? "AI uses your saved taste profile. Your next choice is always yours."
-                    : "Enable AI conversations in My taste to use OpenAI."
+                    : "Enable AI conversations in My taste to use your configured model."
                   : "AI chat is not connected. Suggestions use your saved ratings and preferences."}
               </p>
             </form>

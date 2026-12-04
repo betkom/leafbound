@@ -6,6 +6,7 @@ export type Book = {
   isbn: string;
   genre: string;
   tags: string[];
+  collections?: string[];
   description: string;
   pages: number;
   color: string;
@@ -19,6 +20,11 @@ export const genres = [
   "Memoir",
   "Nonfiction",
   "Romance",
+];
+export const discoveryCategories = [
+  ...genres,
+  "African fiction",
+  "African authors",
 ];
 export const catalog: Book[] = [
   {
@@ -228,6 +234,76 @@ export const catalog: Book[] = [
     pages: 400,
     color: "#439daa",
     year: 2022,
+  },
+  {
+    id: "things-fall-apart",
+    title: "Things Fall Apart",
+    author: "Chinua Achebe",
+    isbn: "9780385474542",
+    genre: "Literary fiction",
+    tags: ["family", "community", "historical", "reflective"],
+    collections: ["African authors", "African fiction"],
+    description:
+      "Okonkwo’s life in an Igbo community is unsettled by personal tragedy and British colonial expansion. A foundational novel of modern African literature.",
+    pages: 209,
+    year: 1958,
+    color: "#c17538",
+  },
+  {
+    id: "americanah",
+    title: "Americanah",
+    author: "Chimamanda Ngozi Adichie",
+    isbn: "9780307455925",
+    genre: "Literary fiction",
+    tags: ["identity", "love", "emotional", "character-driven"],
+    collections: ["African authors", "African fiction"],
+    description:
+      "Ifemelu and Obinze leave Nigeria on different paths. Their lives cross again in a story of love, migration, race, and belonging.",
+    pages: 608,
+    year: 2013,
+    color: "#c49142",
+  },
+  {
+    id: "homegoing",
+    title: "Homegoing",
+    author: "Yaa Gyasi",
+    isbn: "9781101971062",
+    genre: "Literary fiction",
+    tags: ["family", "historical", "emotional", "lyrical"],
+    collections: ["African authors", "African fiction"],
+    description:
+      "The descendants of two half-sisters in eighteenth-century Ghana live through generations of change in Ghana and the United States.",
+    pages: 320,
+    year: 2016,
+    color: "#bc5a38",
+  },
+  {
+    id: "half-yellow-sun",
+    title: "Half of a Yellow Sun",
+    author: "Chimamanda Ngozi Adichie",
+    isbn: "9781400095209",
+    genre: "Literary fiction",
+    tags: ["historical", "emotional", "character-driven", "love"],
+    collections: ["African authors", "African fiction"],
+    description:
+      "The lives of three people become intertwined during the Nigerian Civil War, in a novel of love, class, loyalty, and loss.",
+    pages: 560,
+    year: 2006,
+    color: "#c4a14b",
+  },
+  {
+    id: "born-a-crime",
+    title: "Born a Crime",
+    author: "Trevor Noah",
+    isbn: "9780399588198",
+    genre: "Memoir",
+    tags: ["humorous", "resilience", "true-story", "family"],
+    collections: ["African authors"],
+    description:
+      "Trevor Noah recalls growing up in South Africa during apartheid and its aftermath, and the determined mother who shaped his life.",
+    pages: 304,
+    year: 2016,
+    color: "#719cb4",
   },
 ];
 export const findBook = (id: string) => catalog.find((b) => b.id === id);

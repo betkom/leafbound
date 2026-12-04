@@ -44,3 +44,10 @@ yarn-error.log*
 
 # OS metadata
 .DS_Store
+
+# Standalone database, sessions, and runtime state
+/data/
+/.runtime/
+*.db
+*.db-wal
+*.db-shm

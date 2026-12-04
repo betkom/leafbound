@@ -1,0 +1,14 @@
+.git
+node_modules
+dist
+.next
+.vinext
+.wrangler
+.sites-runtime
+.runtime
+data
+.env*
+.dev.vars*
+*.db*
+outputs
+work

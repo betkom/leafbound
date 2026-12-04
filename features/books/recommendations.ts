@@ -1,4 +1,5 @@
 import { catalog, type Book, type Format } from "./catalog";
+import { bookFeatures } from "./collections";
 export type Entry = {
   bookId: string;
   status: "saved" | "reading" | "finished";
@@ -10,7 +11,7 @@ export type Entry = {
 export type Preferences = {
   genres: string[];
   moods: string[];
-  format: Format;
+  formats: Format[];
   country: "CA" | "US" | "GB";
   avoid: string[];
   aiConsent: boolean;
@@ -31,7 +32,7 @@ export function allBooks(profile: Profile): Book[] {
 export const defaults: Preferences = {
   genres: [],
   moods: [],
-  format: "Paperback",
+  formats: ["Paperback"],
   country: "CA",
   avoid: [],
   aiConsent: false,
@@ -51,6 +52,7 @@ export function tasteWeights(profile: Profile) {
     if (!b) return;
     const strength = (e.rating - 3) * Math.pow(0.97, i);
     add(b.genre, strength * 0.8);
+    (b.collections || []).forEach((c) => add(c, strength * 0.7));
     b.tags.forEach((t) => add(t, strength / Math.sqrt(b.tags.length)));
   });
   // Explicit exclusions stay effective even after many positive ratings.
@@ -61,7 +63,7 @@ export function tasteWeights(profile: Profile) {
 }
 export function assess(book: Book, profile: Profile) {
   const weights = tasteWeights(profile);
-  const features = [book.genre, ...book.tags];
+  const features = bookFeatures(book);
   const positive = features
     .filter((t) => (weights[t] || 0) > 0.3)
     .sort((a, b) => weights[b] - weights[a]);
@@ -132,7 +134,7 @@ export function recommend(profile: Profile, query = "") {
     .filter((b) => !excluded.has(b.id))
     .map((b) => {
       const result = assess(b, profile);
-      const text = [b.title, b.author, b.genre, ...b.tags]
+      const text = [b.title, b.author, ...bookFeatures(b)]
         .join(" ")
         .toLowerCase();
       return {
@@ -147,4 +149,29 @@ export function recommend(profile: Profile, query = "") {
         b.score - a.score ||
         allBooks(profile).indexOf(a.book) - allBooks(profile).indexOf(b.book),
     );
+}
+
+// Preserve older exports that stored just one preferred format.
+export function normalizeProfile(value: unknown): Profile {
+  const data = (
+    value && typeof value === "object" ? value : {}
+  ) as Partial<Profile>;
+  const p = (data.preferences || {}) as Partial<Preferences> & {
+    format?: Format;
+  };
+  const allowed: Format[] = ["Paperback", "Ebook", "Audiobook"];
+  const formats = Array.isArray(p.formats)
+    ? p.formats.filter((f) => allowed.includes(f))
+    : p.format && allowed.includes(p.format)
+      ? [p.format]
+      : defaults.formats;
+  return {
+    preferences: {
+      ...defaults,
+      ...p,
+      formats: [...new Set(formats.length ? formats : defaults.formats)],
+    },
+    entries: data.entries || [],
+    customBooks: data.customBooks || [],
+  };
 }

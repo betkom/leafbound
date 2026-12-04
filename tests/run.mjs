@@ -1,29 +1,27 @@
-import ts from "typescript";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { build } from "esbuild";
+import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-const target = path.resolve(".sites-runtime/tests");
-for (const source of [
-  "features/books/catalog.ts",
-  "features/books/recommendations.ts",
-  "tests/recommendations.test.ts",
-]) {
-  const text = await readFile(source, "utf8");
-  const compiled = ts
-    .transpileModule(text, {
-      compilerOptions: {
-        module: ts.ModuleKind.ESNext,
-        target: ts.ScriptTarget.ES2022,
-      },
-    })
-    .outputText.replace(
-      /(from\s+['"])(\.[^'"]+)(['"])/g,
-      (_, a, b, c) => a + b + ".js" + c,
-    );
-  const dest = path.join(target, source.replace(/\.ts$/, ".js"));
-  await mkdir(path.dirname(dest), { recursive: true });
-  await writeFile(dest, compiled);
+import path from "node:path";
+await mkdir(".runtime/tests", { recursive: true });
+await build({
+  entryPoints: ["server/node.ts"],
+  bundle: true,
+  platform: "node",
+  target: "node22",
+  format: "esm",
+  outfile: ".runtime/tests/http-server.mjs",
+  external: ["node:*"],
+});
+for (const test of ["recommendations", "standalone", "http"]) {
+  const outfile = path.resolve(".runtime/tests/" + test + ".mjs");
+  await build({
+    entryPoints: ["tests/" + test + ".test.ts"],
+    bundle: true,
+    platform: "node",
+    target: "node22",
+    format: "esm",
+    outfile,
+    external: ["node:*"],
+  });
+  await import(pathToFileURL(outfile).href);
 }
-await import(
-  pathToFileURL(path.join(target, "tests/recommendations.test.js")).href
-);
