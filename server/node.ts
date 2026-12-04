@@ -75,7 +75,11 @@ const server = createServer(async (req, res) => {
       }
     }
     response = secureResponse(response);
-    res.writeHead(response.status, Object.fromEntries(response.headers));
+    const responseHeaders: Record<string, string | string[]> =
+      Object.fromEntries(response.headers);
+    const cookies = response.headers.getSetCookie();
+    if (cookies.length) responseHeaders["set-cookie"] = cookies;
+    res.writeHead(response.status, responseHeaders);
     res.end(Buffer.from(await response.arrayBuffer()));
   } catch {
     res.writeHead(500, { "Content-Type": "application/json" });

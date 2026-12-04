@@ -4,7 +4,27 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 const directory = await mkdtemp(path.join(tmpdir(), "leafbound-http-"));
+const key = await generateKeyPair("RS256", { extractable: true });
+const jwkFile = path.join(directory, "google-keys.json");
+const tokenFile = path.join(directory, "google-token.txt");
+await writeFile(jwkFile, JSON.stringify({ keys: [{
+  ...await exportJWK(key.publicKey), kid: "http-test-key", alg: "RS256", use: "sig",
+}] }));
+// Mock only Google's server calls; exercise the real Node HTTP/cookie adapter.
+const preload = path.join(directory, "google-fetch.mjs");
+await writeFile(preload, `
+import { readFile } from "node:fs/promises";
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  if (String(input) === "https://www.googleapis.com/oauth2/v3/certs")
+    return Response.json(JSON.parse(await readFile(${JSON.stringify(jwkFile)}, "utf8")));
+  if (String(input) === "https://oauth2.googleapis.com/token")
+    return Response.json({ id_token: await readFile(${JSON.stringify(tokenFile)}, "utf8") });
+  return originalFetch(input, init);
+};
+`);
 await mkdir(path.join(directory, "dist/client/assets"), { recursive: true });
 await writeFile(
   path.join(directory, "dist/client/index.html"),
@@ -26,10 +46,14 @@ for (const [file, content] of [
 }
 const processHandle = spawn(
   process.execPath,
-  [path.resolve(".runtime/tests/http-server.mjs")],
+  ["--import", preload, path.resolve(".runtime/tests/http-server.mjs")],
   {
     cwd: directory,
-    env: { PORT: "0", HOST: "127.0.0.1" },
+    env: {
+      PORT: "0", HOST: "127.0.0.1", APP_ORIGIN: "http://localhost:3000",
+      GOOGLE_CLIENT_ID: "http-test.apps.googleusercontent.com",
+      GOOGLE_CLIENT_SECRET: "nonfunctional-http-test-secret",
+    },
     stdio: ["ignore", "pipe", "pipe"],
   },
 );
@@ -79,8 +103,31 @@ try {
     health.headers.get("content-type") || "",
     /^application\/json\b/,
   );
+  const start = await fetch(origin + "/api/auth/google", {
+    method: "POST", headers: { Origin: "http://localhost:3000" },
+  });
+  assert.equal(start.status, 200);
+  const authorization = new URL((await start.json() as { url: string }).url);
+  const stateCookie = start.headers.getSetCookie()[0].split(";")[0];
+  await writeFile(tokenFile, await new SignJWT({
+    sub: "http-google-reader", email: "http-reader@example.test", email_verified: true,
+    name: "HTTP Reader", nonce: authorization.searchParams.get("nonce"),
+  }).setProtectedHeader({ alg: "RS256", kid: "http-test-key" })
+    .setIssuer("https://accounts.google.com").setAudience("http-test.apps.googleusercontent.com")
+    .setIssuedAt().setExpirationTime("5m").sign(key.privateKey));
+  const callback = await fetch(origin + "/api/auth/google/callback?" + new URLSearchParams({
+    state: authorization.searchParams.get("state")!, code: "http-test-code",
+  }), { headers: { Cookie: stateCookie }, redirect: "manual" });
+  assert.equal(callback.status, 303);
+  assert.equal(callback.headers.get("referrer-policy"), "no-referrer");
+  const cookies = callback.headers.getSetCookie();
+  assert.equal(cookies.length, 2, "OAuth cleanup and app session must be separate Set-Cookie headers");
+  assert.match(cookies[0], /^leafbound_oauth=;.*Max-Age=0/);
+  assert.match(cookies[1], /^leafbound_session=[a-f0-9]{64};/);
+  const account = await fetch(origin + "/api/auth", { headers: { Cookie: cookies[1].split(";")[0] } });
+  assert.equal((await account.json()).user.name, "HTTP Reader");
   console.log(
-    "HTTP regression checks passed: home page renders as HTML, direct documents, route fallbacks, CSS/JS/font/image assets, and API media types.",
+    "HTTP regression checks passed: HTML/routes/assets/API media types and Google callback with separate OAuth/session cookies.",
   );
 } finally {
   if (processHandle.exitCode === null) {

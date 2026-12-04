@@ -149,7 +149,6 @@ select {
   gap: 6px;
 }
 .nav-item::after,
-.auth-tabs button::after,
 .auth-shortcut::after {
   content: "";
   position: absolute;
@@ -163,7 +162,6 @@ select {
 }
 .nav-item.active::after,
 .nav-item:hover::after,
-.auth-tabs .active::after,
 .auth-shortcut:hover::after {
   transform: translateX(-50%) scaleX(1);
 }
@@ -622,6 +620,17 @@ main {
 }
 .book-card {
   min-width: 0;
+}
+.recommendation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.recommendation-actions .button {
+  min-height: 44px;
+  padding: 8px 10px;
+  font-size: 13px;
 }
 .book-art {
   height: 267px;
@@ -1151,6 +1160,7 @@ footer {
 .synopsis {
   font-size: 16px;
   line-height: 1.8;
+  white-space: pre-line;
 }
 .fit-card {
   padding: 22px 0 22px 19px;
@@ -1573,37 +1583,16 @@ footer {
   margin-top: 17px;
   max-width: 34ch;
 }
-.auth-tabs {
-  display: flex;
-  gap: 30px;
-  margin-top: 19px;
-  border-bottom: 1px solid var(--ink);
-}
-.auth-tabs button {
-  padding: 14px 0 17px;
-  position: relative;
-  font-size: 14px;
-}
-.auth-card .field-label {
-  margin-top: 14px;
-  gap: 8px;
-}
-.auth-card input {
-  border: 1px solid var(--ink);
-  padding: 10px 12px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 16px;
-  line-height: 1.5;
-  min-height: 45px;
-}
-.auth-card small {
-  font-size: 12px;
-  line-height: 1.5;
-}
-.auth-card form > .button {
-  margin-top: 18px;
+.auth-card .google-signin {
+  margin-top: 28px;
   width: 100%;
+  min-height: 48px;
+  background: #fff;
+  color: #1f1f1f;
+  text-transform: none;
+}
+.auth-card .google-signin svg {
+  flex-shrink: 0;
 }
 .auth-card .auth-footnote {
   font-size: 13px;
@@ -2614,21 +2603,7 @@ footer {
     font-size: 16px;
     max-width: 33ch;
   }
-  .auth-tabs {
-    margin-top: 23px;
-    gap: 32px;
-  }
-  .auth-tabs button {
-    font-size: 14px;
-  }
-  .auth-card .field-label {
-    margin-top: 20px;
-  }
-  .auth-card input {
-    min-height: 47px;
-  }
-  .auth-card form > .button {
-    min-height: 48px;
+  .auth-card .google-signin {
     margin-top: 25px;
   }
   .auth-card .auth-footnote {

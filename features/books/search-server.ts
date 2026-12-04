@@ -1,14 +1,17 @@
-import { classifyCollections } from "./collections";
-import { catalog, type Book } from "./catalog";
+import { z } from "zod";
+import type { Book } from "./catalog";
+import {
+  fromGoogle,
+  fromOpenLibrary,
+  googleDocument,
+  openLibraryDocument,
+} from "./catalog-provider";
+import { openLibraryFields, rememberBooks } from "./catalog-server";
+
 export async function searchBooks(
   query: string,
   country = "CA",
 ): Promise<{ books: Book[]; notice?: string }> {
-  const local = catalog.filter((b) =>
-    `${b.title} ${b.author} ${b.genre} ${(b.collections || []).join(" ")} ${b.tags.join(" ")}`
-      .toLowerCase()
-      .includes(query.toLowerCase()),
-  );
   try {
     const key = process.env.GOOGLE_BOOKS_API_KEY;
     const url = new URL("https://www.googleapis.com/books/v1/volumes");
@@ -20,151 +23,63 @@ export async function searchBooks(
       ...(key ? { key } : {}),
     }).toString();
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
-    if (!response.ok) throw Error("Unavailable");
-    const data = (await response.json()) as {
-      items?: {
-        id: string;
-        volumeInfo?: {
-          title?: string;
-          authors?: string[];
-          categories?: string[];
-          description?: string;
-          pageCount?: number;
-          publishedDate?: string;
-          industryIdentifiers?: { type: string; identifier: string }[];
-        };
-      }[];
-    };
+    if (!response.ok) throw Error(`HTTP ${response.status}`);
+    const data = z
+      .object({ items: z.array(z.unknown()).default([]) })
+      .parse(await response.json());
     const books: Book[] = [];
-    for (const item of data.items || []) {
-      const v = item.volumeInfo;
-      if (!v?.title) continue;
-      const isbn =
-        v.industryIdentifiers?.find((i) => i.type === "ISBN_13")?.identifier ||
-        v.industryIdentifiers?.find((i) => i.type === "ISBN_10")?.identifier;
-      if (!isbn || !/^\d{9}[\dX]$|^\d{13}$/.test(isbn)) continue;
-      const categories = (v.categories || []).join(" ").toLowerCase();
-      const genre = categories.includes("science fiction")
-        ? "Science fiction"
-        : categories.includes("fantasy")
-          ? "Fantasy"
-          : categories.includes("mystery") || categories.includes("detective")
-            ? "Mystery"
-            : categories.includes("romance")
-              ? "Romance"
-              : categories.includes("biography") ||
-                  categories.includes("memoir")
-                ? "Memoir"
-                : categories.includes("fiction")
-                  ? "Literary fiction"
-                  : "Nonfiction";
-      books.push({
-        id: `google-${item.id}`,
-        title: v.title.slice(0, 240),
-        author: (v.authors || ["Unknown author"]).join(", ").slice(0, 240),
-        isbn,
-        genre,
-        collections: classifyCollections(
-          (v.authors || []).join(", "),
-          genre,
-          categories,
-        ),
-        tags: [],
-        description: (
-          v.description ||
-          "Explore this book and add your own reading notes. Detailed themes have not been classified yet."
-        )
-          .replace(/<[^>]*>/g, "")
-          .slice(0, 4000),
-        pages: v.pageCount || 0,
-        year: Number(v.publishedDate?.slice(0, 4)) || 0,
-        color: "#657d66",
-      });
+    for (const item of data.items) {
+      const parsed = googleDocument.safeParse(item);
+      if (parsed.success) books.push(fromGoogle(parsed.data));
     }
-    const existing = new Set(local.map((b) => b.isbn));
-    return { books: [...local, ...books.filter((b) => !existing.has(b.isbn))] };
+    if (books.length) {
+      const unique = deduplicate(books);
+      rememberBooks(unique);
+      return { books: unique };
+    }
   } catch {
-    try {
-      const url = new URL("https://openlibrary.org/search.json");
-      url.search = new URLSearchParams({
-        q: query,
-        limit: "12",
-        fields:
-          "key,title,author_name,isbn,first_publish_year,subject,number_of_pages_median",
-        lang: "en",
-      }).toString();
-      const response = await fetch(url, {
-        headers: { "User-Agent": "Leafbound/1.0" },
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!response.ok) throw Error("Unavailable");
-      const data = (await response.json()) as {
-        docs?: {
-          key: string;
-          title: string;
-          author_name?: string[];
-          isbn?: string[];
-          first_publish_year?: number;
-          subject?: string[];
-          number_of_pages_median?: number;
-        }[];
-      };
-      const books: Book[] = [];
-      const seen = new Set(local.map((b) => b.isbn));
-      for (const doc of data.docs || []) {
-        const isbn =
-          doc.isbn?.find((i) => /^\d{13}$/.test(i)) ||
-          doc.isbn?.find((i) => /^\d{9}[\dX]$/.test(i));
-        if (!isbn || seen.has(isbn)) continue;
-        seen.add(isbn);
-        const subjects = (doc.subject || []).join(" ").toLowerCase();
-        const genre = subjects.includes("science fiction")
-          ? "Science fiction"
-          : subjects.includes("fantasy")
-            ? "Fantasy"
-            : subjects.includes("mystery") || subjects.includes("detective")
-              ? "Mystery"
-              : subjects.includes("romance")
-                ? "Romance"
-                : subjects.includes("biography") || subjects.includes("memoir")
-                  ? "Memoir"
-                  : subjects.includes("fiction")
-                    ? "Literary fiction"
-                    : "Nonfiction";
-        books.push({
-          id: "openlibrary-" + doc.key.split("/").pop(),
-          title: doc.title.slice(0, 240),
-          author: (doc.author_name || ["Unknown author"])
-            .join(", ")
-            .slice(0, 240),
-          isbn,
-          genre,
-          collections: classifyCollections(
-            (doc.author_name || []).join(", "),
-            genre,
-            subjects,
-          ),
-          tags: [],
-          description:
-            "Discovered through Open Library. Detailed themes and a synopsis are not available here yet. Add this book to your shelf and share what you thought.",
-          pages: Math.min(
-            100000,
-            Math.max(0, Math.round(doc.number_of_pages_median || 0)),
-          ),
-          year: Math.min(3000, Math.max(0, doc.first_publish_year || 0)),
-          color: "#657d66",
-        });
-      }
-      return {
-        books: [...local, ...books],
-        notice: "Catalog results from Open Library.",
-      };
-    } catch {
-      return {
-        books: local,
-        notice:
-          "Live catalog search is unavailable right now. Showing matching books from the starter collection.",
-      };
-    }
+    console.warn("Google Books search unavailable; trying Open Library.");
   }
+  try {
+    const url = new URL("https://openlibrary.org/search.json");
+    url.search = new URLSearchParams({
+      q: query,
+      limit: "16",
+      fields: openLibraryFields,
+      lang: "en",
+    }).toString();
+    const response = await fetch(url, {
+      headers: { "User-Agent": "Leafbound/1.0 (book discovery)" },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw Error(`HTTP ${response.status}`);
+    const data = z
+      .object({ docs: z.array(z.unknown()) })
+      .parse(await response.json());
+    const books: Book[] = [];
+    for (const doc of data.docs) {
+      const parsed = openLibraryDocument.safeParse(doc);
+      if (parsed.success) books.push(fromOpenLibrary(parsed.data));
+    }
+    const unique = deduplicate(books);
+    rememberBooks(unique);
+    return { books: unique, notice: "Catalog results from Open Library." };
+  } catch {
+    console.warn("Open Library book search unavailable.");
+    return {
+      books: [],
+      notice:
+        "Live catalog search is unavailable right now. Your saved shelf remains available.",
+    };
+  }
+}
+function deduplicate(books: Book[]) {
+  const ids = new Set<string>();
+  const isbns = new Set<string>();
+  return books.filter((book) => {
+    if (ids.has(book.id) || (book.isbn && isbns.has(book.isbn))) return false;
+    ids.add(book.id);
+    if (book.isbn) isbns.add(book.isbn);
+    return true;
+  });
 }

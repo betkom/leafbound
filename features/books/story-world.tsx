@@ -1,4 +1,3 @@
-/** Flat storybook artwork inspired by the supplied Karl reference. */
 export default function StoryWorld({
   className = "",
   caption = true,

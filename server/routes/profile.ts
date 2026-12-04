@@ -1,30 +1,13 @@
 import { z } from "zod";
 import { getUser, validOrigin } from "../auth/session";
 import { readProfile, writeProfile } from "../../features/books/profile-server";
-import { catalog, discoveryCategories } from "../../features/books/catalog";
+import { bookSchema } from "../../features/books/book-schema";
 const format = z.enum(["Paperback", "Ebook", "Audiobook"]);
-const bookSchema = z.object({
-  id: z.string().regex(/^(google|openlibrary)-[a-zA-Z0-9_-]+$/),
-  title: z.string().min(1).max(240),
-  author: z.string().min(1).max(240),
-  isbn: z.string().regex(/^(?:\d{9}[\dX]|\d{13})$/),
-  genre: z.string().refine((s) => discoveryCategories.includes(s)),
-  collections: z
-    .array(z.enum(["African fiction", "African authors"]))
-    .max(2)
-    .optional(),
-  tags: z.array(z.string().max(50)).max(20),
-  description: z.string().max(4000),
-  pages: z.number().int().min(0).max(100000),
-  year: z.number().int().min(0).max(3000),
-  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-});
 const schema = z.object({
-  customBooks: z.array(bookSchema).max(200).default([]),
+  customBooks: z.array(bookSchema).max(500).default([]),
+  dismissedBookIds: z.array(z.string().min(1).max(100)).max(10000).default([]),
   preferences: z.object({
-    genres: z
-      .array(z.string().refine((s) => discoveryCategories.includes(s)))
-      .max(9),
+    genres: z.array(z.string().trim().min(1).max(100)).max(50),
     moods: z
       .array(
         z.enum([
@@ -94,8 +77,7 @@ export async function PUT(request: Request) {
       new Set(p.data.entries.map((e) => e.bookId)).size !==
         p.data.entries.length ||
       p.data.entries.some(
-        (e) =>
-          ![...catalog, ...p.data.customBooks].some((b) => b.id === e.bookId),
+        (e) => !p.data.customBooks.some((b) => b.id === e.bookId),
       )
     )
       return Response.json(
@@ -103,7 +85,10 @@ export async function PUT(request: Request) {
         { status: 400 },
       );
     await writeProfile(user.userId, p.data);
-    return Response.json({ ok: true });
+    return Response.json(
+      { ok: true, profile: await readProfile(user.userId) },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch {
     return Response.json(
       { error: "Your changes could not be saved. Please try again." },

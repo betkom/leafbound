@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { allBooks } from "../../features/books/recommendations";
+import { findCatalogBook } from "../../features/books/catalog-server";
 import { readProfile } from "../../features/books/profile-server";
 import { getUser } from "../auth/session";
 const offerSchema = z.object({
@@ -18,9 +19,10 @@ export async function GET(request: Request) {
   if (!user)
     return Response.json({ error: "Please sign in." }, { status: 401 });
   const url = new URL(request.url);
-  const book = allBooks(await readProfile(user.userId)).find(
-    (b) => b.id === url.searchParams.get("id"),
-  );
+  const book =
+    allBooks(await readProfile(user.userId)).find(
+      (b) => b.id === url.searchParams.get("id"),
+    ) || findCatalogBook(url.searchParams.get("id") || "");
   if (!book)
     return Response.json({
       offers: [],
@@ -35,6 +37,16 @@ export async function GET(request: Request) {
       { error: "Invalid book or country." },
       { status: 400 },
     );
+  if (!book.isbn)
+    return Response.json({
+      offers: [],
+      currency: { CA: "CAD", US: "USD", GB: "GBP" }[country],
+      errors: [
+        "This title has no ISBN for price lookup. Use the retailer links to search by title.",
+      ],
+      retailerFeedConnected: false,
+      checkedAt: new Date().toISOString(),
+    });
   const settings = process.env as {
     BOOK_OFFERS_URL?: string;
     BOOK_OFFERS_TOKEN?: string;

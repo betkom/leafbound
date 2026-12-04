@@ -12,7 +12,14 @@ await build({
   outfile: ".runtime/tests/http-server.mjs",
   external: ["node:*"],
 });
-for (const test of ["recommendations", "standalone", "http"]) {
+for (const test of [
+  "recommendations",
+  "google-auth",
+  "catalog",
+  "book-details",
+  "standalone",
+  "http",
+]) {
   const outfile = path.resolve(".runtime/tests/" + test + ".mjs");
   await build({
     entryPoints: ["tests/" + test + ".test.ts"],

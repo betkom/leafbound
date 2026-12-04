@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { getDb } from "../db";
 import { handleApi } from "../server/router";
+import { sessionCookie } from "../server/auth/session";
+import { randomUUID } from "node:crypto";
 import {
   normalizeProfile,
   recommend,
@@ -11,14 +13,20 @@ import {
 } from "../features/books/recommendations";
 import {
   matchesCategory,
-  classifyCollections,
 } from "../features/books/collections";
-import { catalog } from "../features/books/catalog";
+import { trendingWorks } from "./fixtures/catalog";
+import { getTrendingCatalog } from "../features/books/catalog-server";
 import { modelConfiguration, getAdvice } from "../server/ai/companion";
 const folder = await mkdtemp(path.join(tmpdir(), "leafbound-tests-"));
 process.env.DATABASE_PATH = path.join(folder, "test.db");
 process.env.APP_ORIGIN = "http://localhost:3000";
 process.env.AI_PROVIDER = "off";
+const realFetch = globalThis.fetch;
+globalThis.fetch = (async (input, init) => {
+  if (String(input).startsWith("https://openlibrary.org/trending/daily.json"))
+    return Response.json({ works: trendingWorks });
+  throw Error("Unexpected external request in standalone tests");
+}) as typeof fetch;
 const request = (
   route: string,
   method = "GET",
@@ -37,36 +45,19 @@ const request = (
   });
 try {
   assert.equal((await handleApi(request("/api/profile"))).status, 401);
-  const account = {
-    mode: "signup",
-    name: "Test Reader",
-    email: "reader@example.test",
-    password: "synthetic-test-passphrase",
-  };
-  assert.equal(
-    (
-      await handleApi(
-        request(
-          "/api/auth",
-          "POST",
-          account,
-          undefined,
-          "https://other.example",
-        ),
-      )
-    ).status,
-    403,
-  );
-  const created = await handleApi(request("/api/auth", "POST", account));
-  assert.equal(created.status, 201);
-  const cookie = created.headers.get("set-cookie")!.split(";")[0];
-  assert.ok(created.headers.get("set-cookie")!.includes("HttpOnly"));
-  assert.ok(created.headers.get("set-cookie")!.includes("SameSite=Lax"));
+  function accountCookie(email: string) {
+    const id = randomUUID();
+    getDb().prepare("INSERT INTO accounts(id,google_sub,email,name,created_at) VALUES(?,?,?,?,?)")
+      .run(id, id, email, "Test Reader", new Date().toISOString());
+    return sessionCookie(request("/api/auth"), id).split(";")[0];
+  }
+  const cookie = accountCookie("reader@example.test");
+  const catalog = (await getTrendingCatalog()).books;
   const profile = normalizeProfile({
     preferences: {
       ...defaults,
       formats: ["Paperback", "Audiobook"],
-      genres: ["African fiction", "African authors"],
+      genres: ["Fantasy", "greek mythology"],
     },
   });
   assert.equal(
@@ -80,12 +71,12 @@ try {
     "Paperback",
     "Audiobook",
   ]);
-  assert.ok(stored.profile.preferences.genres.includes("African fiction"));
-  const other = await handleApi(
-    request("/api/auth", "POST", { ...account, email: "other@example.test" }),
+  assert.ok(stored.profile.preferences.genres.includes("Fantasy"));
+  const otherCookie = accountCookie("other@example.test");
+  assert.equal(
+    (await handleApi(request("/api/profile", "PUT", profile, cookie, "https://other.example"))).status,
+    403,
   );
-  assert.equal(other.status, 201);
-  const otherCookie = other.headers.get("set-cookie")!.split(";")[0];
   const isolated = (await (
     await handleApi(request("/api/profile", "GET", undefined, otherCookie))
   ).json()) as { profile: typeof profile };
@@ -103,31 +94,11 @@ try {
     ).status,
     400,
   );
-  assert.equal(
-    (
-      await handleApi(
-        request("/api/auth", "POST", {
-          ...account,
-          mode: "login",
-          password: "incorrect-test-passphrase",
-        }),
-      )
-    ).status,
-    401,
-  );
-  assert.equal(
-    (
-      await handleApi(
-        request("/api/auth", "POST", { ...account, mode: "login" }),
-      )
-    ).status,
-    200,
-  );
   const advice = await handleApi(
     request(
       "/api/agent",
       "POST",
-      { message: "Recommend an African author", history: [] },
+      { message: "Recommend fantasy", history: [] },
       cookie,
     ),
   );
@@ -138,9 +109,37 @@ try {
     answer.books.some((id) =>
       catalog
         .find((b) => b.id === id)
-        ?.collections?.includes("African authors"),
+        ?.genre === "Fantasy",
     ),
   );
+  const dismissedBook = recommend(profile, "", catalog)[0].book;
+  const dismissedProfile = { ...profile, dismissedBookIds: [dismissedBook.id] };
+  const dismissed = await handleApi(request("/api/profile", "PUT", dismissedProfile, cookie));
+  assert.equal(dismissed.status, 200);
+  const dismissalResult = await dismissed.json();
+  assert.deepEqual(dismissalResult.profile.dismissedBookIds, [dismissedBook.id]);
+  assert.deepEqual(dismissalResult.profile.entries, []);
+  assert.equal(dismissed.headers.get("cache-control"), "private, no-store");
+  const reloaded = await (await handleApi(request("/api/profile", "GET", undefined, cookie))).json();
+  assert.deepEqual(reloaded.profile.dismissedBookIds, [dismissedBook.id]);
+  assert.notEqual(recommend(reloaded.profile, "", catalog)[0].book.id, dismissedBook.id);
+  // An older tab or imported profile must not restore a dismissed recommendation.
+  const staleWrite = await handleApi(request("/api/profile", "PUT", profile, cookie));
+  assert.equal(staleWrite.status, 200);
+  assert.deepEqual((await staleWrite.json()).profile.dismissedBookIds, [dismissedBook.id]);
+  const clearedWrite = await handleApi(request("/api/profile", "PUT", { ...profile, dismissedBookIds: [] }, cookie));
+  assert.deepEqual((await clearedWrite.json()).profile.dismissedBookIds, [dismissedBook.id]);
+  const otherProfile = await (await handleApi(request("/api/profile", "GET", undefined, otherCookie))).json();
+  assert.deepEqual(otherProfile.profile.dismissedBookIds, []);
+  for (const invalid of ["not-an-array", [""], ["x".repeat(101)], [1]]) {
+    assert.equal((await handleApi(request("/api/profile", "PUT", { ...profile, dismissedBookIds: invalid }, cookie))).status, 400);
+  }
+  assert.equal((await handleApi(request("/api/profile", "PUT", dismissedProfile, undefined))).status, 401);
+  assert.equal((await handleApi(request("/api/profile", "PUT", dismissedProfile, cookie, "https://other.example"))).status, 403);
+  const nextAdvice = await handleApi(request("/api/agent", "POST", { message: "Recommend " + dismissedBook.title, history: [] }, cookie));
+  const nextAnswer = await nextAdvice.json();
+  assert.ok(nextAnswer.books.length > 0);
+  assert.ok(!nextAnswer.books.includes(dismissedBook.id));
   assert.equal(
     (await handleApi(request("/api/logout", "POST", undefined, cookie))).status,
     200,
@@ -150,21 +149,21 @@ try {
     401,
   );
   assert.deepEqual(
-    normalizeProfile({ preferences: { format: "Ebook" } }).preferences.formats,
-    ["Ebook"],
+    normalizeProfile({}),
+    { preferences: defaults, entries: [], customBooks: [], dismissedBookIds: [] },
   );
-  assert.ok(
-    recommend(profile)[0].book.collections?.includes("African fiction"),
-  );
-  const memoir = catalog.find((b) => b.id === "born-a-crime")!;
-  assert.ok(matchesCategory(memoir, "African authors"));
-  assert.ok(!matchesCategory(memoir, "African fiction"));
-  assert.deepEqual(classifyCollections("Unknown Name", "Literary fiction"), []);
-  assert.ok(
-    classifyCollections("Chinua Achebe", "Literary fiction").includes(
-      "African authors",
-    ),
-  );
+  assert.equal(recommend(profile, "", catalog)[0].book.genre, "Fantasy");
+  assert.ok(matchesCategory(catalog.find((b) => b.genre === "Fantasy")!, "greek mythology"));
+  const savedBook = catalog[0];
+  const savedProfile = { ...profile, customBooks: [savedBook], entries: [{
+    bookId: savedBook.id, status: "saved", rating: 0, format: "Paperback", note: "", updatedAt: new Date().toISOString(),
+  }] };
+  assert.equal((await handleApi(request("/api/profile", "PUT", savedProfile, otherCookie))).status, 200);
+  const restored = await (await handleApi(request("/api/profile", "GET", undefined, otherCookie))).json();
+  assert.equal(restored.profile.customBooks[0].id, savedBook.id);
+  assert.deepEqual(restored.profile.customBooks[0].subjects, savedBook.subjects);
+  assert.ok(!recommend(restored.profile, "", catalog).some((pick) => pick.book.id === savedBook.id));
+  assert.equal((await handleApi(request("/api/profile", "PUT", { ...savedProfile, customBooks: [] }, otherCookie))).status, 400);
   process.env.AI_PROVIDER = "ollama";
   process.env.AI_BASE_URL = "http://127.0.0.1:11434/v1";
   assert.ok(modelConfiguration().available);
@@ -185,7 +184,7 @@ try {
     sent = JSON.parse(init?.body as string);
     return Response.json({
       choices: [
-        { message: { content: "Try Homegoing for its family story." } },
+        { message: { content: "Try Circe for its mythology." } },
       ],
     });
   }) as typeof fetch;
@@ -223,9 +222,10 @@ try {
     delete process.env.AI_API_KEY;
   }
   console.log(
-    "Standalone checks passed: sign-up/login/logout, session protection, CSRF, account isolation, multiple formats, legacy import, African collections, and model configuration.",
+    "Standalone checks passed: logout, session protection, CSRF, account isolation, multiple formats, profile defaults, dynamic book snapshots, general subjects, and model configuration.",
   );
 } finally {
+  globalThis.fetch = realFetch;
   getDb().close();
   await rm(folder, { recursive: true, force: true });
 }

@@ -23,8 +23,9 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import {
-  catalog,
-  discoveryCategories as genres,
+  genres,
+  type TrendingCatalog,
+  type BookDetails,
   type Book,
   type Format,
 } from "./catalog";
@@ -75,11 +76,16 @@ type Message = {
 };
 function Cover({ book, className = "" }: { book: Book; className?: string }) {
   const [failed, setFailed] = useState(false);
+  const cover = book.coverId
+    ? `https://covers.openlibrary.org/b/id/${book.coverId}-L.jpg?default=false`
+    : book.isbn
+      ? `https://covers.openlibrary.org/b/isbn/${book.isbn}-L.jpg?default=false`
+      : undefined;
   return (
     <div className={`cover ${className}`} style={{ background: book.color }}>
-      {!failed ? (
+      {cover && !failed ? (
         <img
-          src={`https://covers.openlibrary.org/b/isbn/${book.isbn}-L.jpg`}
+          src={cover}
           alt={`${book.title} cover`}
           onError={() => setFailed(true)}
           loading="lazy"
@@ -115,6 +121,27 @@ export default function BookApp({ name }: { name: string }) {
     [loadError, setLoadError] = useState(""),
     [saving, setSaving] = useState(false),
     [error, setError] = useState("");
+  const [trending, setTrending] = useState<TrendingCatalog | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState("");
+  const [details, setDetails] = useState<BookDetails | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsError, setDetailsError] = useState("");
+  const [detailsRetry, setDetailsRetry] = useState(0);
+  async function loadCatalog() {
+    setCatalogLoading(true);
+    setCatalogError("");
+    try {
+      setTrending(await api<TrendingCatalog>("/api/catalog"));
+    } catch (e) {
+      setCatalogError((e as Error).message);
+      setTrending((previous) =>
+        previous ? { ...previous, stale: true } : null,
+      );
+    } finally {
+      setCatalogLoading(false);
+    }
+  }
   const [searchResults, setSearchResults] = useState<Book[]>([]),
     [searchNotice, setSearchNotice] = useState(""),
     [searching, setSearching] = useState(false);
@@ -154,9 +181,19 @@ export default function BookApp({ name }: { name: string }) {
   }
   useEffect(() => {
     load();
+    loadCatalog();
+    const refresh = setInterval(loadCatalog, 60 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") loadCatalog();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     api<{ aiAvailable: boolean }>("/api/agent")
       .then((d) => setAiAvailable(d.aiAvailable))
       .catch(() => {});
+    return () => {
+      clearInterval(refresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, []);
   useEffect(() => {
     chatEnd.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -202,26 +239,31 @@ export default function BookApp({ name }: { name: string }) {
       selectedBefore.current?.focus();
     };
   }, [!!selected, chat]);
-  async function save(next: Profile) {
-    if (!ready || saving) return;
+  async function save(
+    next: Profile,
+    message = "Your shelf and recommendations are up to date.",
+  ) {
+    if (!ready || saving) return false;
     setSaving(true);
     setError("");
     try {
-      await api("/api/profile", {
+      const result = await api<{ profile: Profile }>("/api/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(next),
       });
-      setProfile(next);
-      setStatus("Your shelf and recommendations are up to date.");
+      setProfile(normalizeProfile(result.profile));
+      setStatus(message);
       setTimeout(() => setStatus(""), 3500);
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
   }
-  function update(book: Book, patch: Partial<Entry>) {
+  function update(book: Book, patch: Partial<Entry>, message?: string) {
     const old = profile.entries.find((e) => e.bookId === book.id);
     const entry: Entry = {
       bookId: book.id,
@@ -233,15 +275,29 @@ export default function BookApp({ name }: { name: string }) {
       ...patch,
       updatedAt: new Date().toISOString(),
     };
-    save({
+    return save({
       ...profile,
-      customBooks: !library.some((b) => b.id === book.id)
+      customBooks: !(profile.customBooks || []).some((b) => b.id === book.id)
         ? [...(profile.customBooks || []), book]
         : profile.customBooks,
       entries: [...profile.entries.filter((e) => e.bookId !== book.id), entry],
-    });
+    }, message);
   }
-  const library = useMemo(() => allBooks(profile), [profile]);
+  async function dismissRecommendation(book: Book) {
+    const saved = await save(
+      {
+        ...profile,
+        dismissedBookIds: [...new Set([...(profile.dismissedBookIds || []), book.id])],
+      },
+      `${book.title} dismissed. It won’t be recommended again.`,
+    );
+    if (saved && selected?.id === book.id) setSelected(null);
+  }
+  const candidates = trending?.books || [];
+  const library = useMemo(
+    () => allBooks(profile, candidates),
+    [profile, trending],
+  );
   useEffect(() => {
     if (view !== "Discover" || query.trim().length < 2) {
       setSearchResults([]);
@@ -276,8 +332,12 @@ export default function BookApp({ name }: { name: string }) {
       clearTimeout(timer);
     };
   }, [query, view]);
-  const recommended = useMemo(() => recommend(profile), [profile]);
+  const recommended = useMemo(
+    () => recommend(profile, "", candidates),
+    [profile, trending],
+  );
   const display = useMemo(() => {
+    if (!ready) return [];
     const source =
       view === "My shelf"
         ? library.filter((b) =>
@@ -295,7 +355,10 @@ export default function BookApp({ name }: { name: string }) {
                   .includes(query.toLowerCase()),
               ),
               ...searchResults.filter(
-                (b) => !library.some((x) => x.isbn === b.isbn),
+                (b) =>
+                  !library.some(
+                    (x) => x.id === b.id || (b.isbn && x.isbn === b.isbn),
+                  ),
               ),
             ]
           : recommended.map((r) => r.book);
@@ -303,11 +366,12 @@ export default function BookApp({ name }: { name: string }) {
       (b) =>
         matchesCategory(b, genre) &&
         ((view === "Discover" && searchResults.some((x) => x.id === b.id)) ||
-          `${b.title} ${b.author} ${b.genre} ${(b.collections || []).join(" ")} ${b.tags.join(" ")}`
+          `${b.title} ${b.author} ${b.genre} ${(b.subjects || []).join(" ")} ${(b.collections || []).join(" ")} ${b.tags.join(" ")}`
             .toLowerCase()
             .includes(query.toLowerCase())),
     );
   }, [
+    ready,
     profile,
     recommended,
     view,
@@ -319,20 +383,63 @@ export default function BookApp({ name }: { name: string }) {
   ]);
   const rated = profile.entries.filter((e) => e.rating > 0),
     finished = profile.entries.filter((e) => e.status === "finished");
-  const featured = recommended[0]?.book || catalog[0];
-  const featuredFit = assess(featured, profile);
-  const weights = tasteWeights(profile);
+  const featured = recommended[0]?.book;
+  const featuredFit = featured ? assess(featured, profile, candidates) : null;
+  const weights = tasteWeights(profile, candidates);
   const traits = Object.entries(weights)
     .filter(([, n]) => n > 0.3)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 5);
   function openBook(book: Book, tab = "About the book") {
     setSelected(book);
+    setDetails(null);
+    setDetailsLoading(true);
+    setDetailsError("");
     setModalTab(tab);
     setPrices(null);
     setPriceError("");
     setOfferFormat(profile.preferences.formats[0]);
   }
+  useEffect(() => {
+    if (!selected) return;
+    const controller = new AbortController();
+    let active = true;
+    setDetailsLoading(true);
+    setDetailsError("");
+    api<BookDetails>(
+      `/api/books/details?id=${encodeURIComponent(selected.id)}`,
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((result) => {
+        if (!active) return;
+        setDetails(result);
+        setSelected((current) =>
+          current?.id === result.book.id ? result.book : current,
+        );
+        const replace = (book: Book) =>
+          book.id === result.book.id ? result.book : book;
+        setTrending((current) =>
+          current ? { ...current, books: current.books.map(replace) } : current,
+        );
+        setSearchResults((current) => current.map(replace));
+        setProfile((current) => ({
+          ...current,
+          customBooks: current.customBooks?.map(replace),
+        }));
+      })
+      .catch((error: Error) => {
+        if (active) setDetailsError(error.message);
+      })
+      .finally(() => {
+        if (active) setDetailsLoading(false);
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [selected?.id, detailsRetry]);
   useEffect(() => {
     if (!selected || modalTab !== "Compare formats") return;
     let active = true;
@@ -495,65 +602,80 @@ export default function BookApp({ name }: { name: string }) {
           )}
           {view === "Discover" && (
             <>
-              <section className="featured" aria-label="Your featured book">
-                <div className="feature-copy">
-                  <div className="feature-label">
-                    <Sparkles size={16} />
-                    {rated.length || profile.preferences.genres.length
-                      ? "PICKED FOR YOUR TASTE"
-                      : "MEET YOUR NEXT CHAPTER"}
-                  </div>
-                  <h2>{featured.title}</h2>
-                  <p className="feature-author">by {featured.author}</p>
-                  <p className="feature-description">{featured.description}</p>
-                  <div className="feature-reason">
-                    <span>
-                      <Leaf size={16} />
-                      {featuredFit.verdict}
-                    </span>
-                    <p>
-                      {featuredFit.positive.length
-                        ? featuredFit.reason
-                        : "A little adventure, a little discovery. Tell us what you love to make these picks your own."}
+              {ready && featured && featuredFit && (
+                <section className="featured" aria-label="Your featured book">
+                  <div className="feature-copy">
+                    <div className="feature-label">
+                      <Sparkles size={16} />
+                      {rated.length || profile.preferences.genres.length
+                        ? "PICKED FOR YOUR TASTE"
+                        : "TRENDING ON OPEN LIBRARY"}
+                    </div>
+                    <h2>{featured.title}</h2>
+                    <p className="feature-author">by {featured.author}</p>
+                    <p className="feature-description">
+                      {featured.description ||
+                        "Open this book to explore its synopsis and subjects."}
                     </p>
-                  </div>
-                  <div className="feature-actions">
-                    <button
-                      className="button primary"
-                      onClick={() => openBook(featured)}
-                    >
-                      Explore this book
-                    </button>
-                    <button
-                      className="button feature-save"
-                      disabled={busy}
-                      onClick={() => update(featured, { status: "saved" })}
-                    >
-                      {profile.entries.some((e) => e.bookId === featured.id) ? (
+                    <div className="feature-reason">
+                      <span>
+                        <Leaf size={16} />
+                        {featuredFit.verdict}
+                      </span>
+                      <p>
+                        {featuredFit.positive.length
+                          ? featuredFit.reason
+                          : "A little adventure, a little discovery. Tell us what you love to make these picks your own."}
+                      </p>
+                    </div>
+                    <div className="feature-actions">
+                      <button
+                        className="button primary"
+                        disabled={busy}
+                        aria-label={`Accept ${featured.title} and save to my shelf`}
+                        onClick={() => update(
+                          featured,
+                          { status: "saved" },
+                          `${featured.title} accepted and added to your shelf.`,
+                        )}
+                      >
                         <Check size={17} />
-                      ) : (
-                        <Plus size={17} />
-                      )}
-                      My shelf
-                    </button>
+                        Accept &amp; save
+                      </button>
+                      <button
+                        className="button secondary"
+                        disabled={busy}
+                        aria-label={`Dismiss ${featured.title} recommendation`}
+                        onClick={() => dismissRecommendation(featured)}
+                      >
+                        <X size={17} />
+                        Dismiss
+                      </button>
+                      <button
+                        className="button feature-save"
+                        onClick={() => openBook(featured)}
+                      >
+                        Explore this book
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="feature-art">
-                  <StoryWorld className="feature-world" caption={false} />
+                  <div className="feature-art">
+                    <StoryWorld className="feature-world" caption={false} />
 
-                  <div className="feature-cover-wrap">
-                    <Cover
-                      key={featured.id}
-                      book={featured}
-                      className="hero-cover"
-                    />
+                    <div className="feature-cover-wrap">
+                      <Cover
+                        key={featured.id}
+                        book={featured}
+                        className="hero-cover"
+                      />
+                    </div>
+                    <div className="feature-art-caption">
+                      <span>One more</span>
+                      <span>chapter.</span>
+                    </div>
                   </div>
-                  <div className="feature-art-caption">
-                    <span>One more</span>
-                    <span>chapter.</span>
-                  </div>
-                </div>
-              </section>
+                </section>
+              )}
               <section className="taste-strip">
                 <span className="taste-strip-icon">
                   <Sparkles size={20} />
@@ -586,12 +708,14 @@ export default function BookApp({ name }: { name: string }) {
                       ? "Your collection"
                       : query
                         ? "Your discoveries"
-                        : "Find your next chapter"}
+                        : trending?.stale
+                          ? "Trending books"
+                          : "Trending today"}
                   </h2>
                   <p>
                     {view === "My shelf"
                       ? `${profile.entries.length} ${profile.entries.length === 1 ? "book" : "books"} in your corner of the world.`
-                      : "Stories to match your mood, and a few to surprise you."}
+                      : "Popular on Open Library, ordered for your taste."}
                   </p>
                 </div>
                 <label className="search">
@@ -624,12 +748,7 @@ export default function BookApp({ name }: { name: string }) {
                         {t}
                       </button>
                     ))
-                  : [
-                      "All books",
-                      "African fiction",
-                      "African authors",
-                      ...genres.slice(0, 3),
-                    ].map((g) => (
+                  : ["All books", ...genres.slice(0, 3)].map((g) => (
                       <button
                         key={g}
                         className={`filter ${genre === g ? "selected" : ""}`}
@@ -664,11 +783,38 @@ export default function BookApp({ name }: { name: string }) {
                   </select>
                 )}
                 <span className="result-count">
-                  {searching
-                    ? "Searching…"
+                  {searching || (view === "Discover" && catalogLoading)
+                    ? searching
+                      ? "Searching…"
+                      : "Loading trending books…"
                     : `${display.length} ${display.length === 1 ? "book" : "books"}`}
                 </span>
               </div>
+              {view === "Discover" && !query && (
+                <div className="search-notice" role="status">
+                  {trending && (
+                    <p>
+                      <a
+                        href={trending.sourceUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Open Library · Global daily trending
+                      </a>
+                      {trending.fetchedAt &&
+                        ` · Retrieved ${new Date(trending.fetchedAt).toLocaleString()}`}
+                    </p>
+                  )}
+                  {(catalogError || trending?.notice) && (
+                    <p>{catalogError || trending?.notice}</p>
+                  )}
+                  {(catalogError || trending?.stale) && (
+                    <button disabled={catalogLoading} onClick={loadCatalog}>
+                      Try again
+                    </button>
+                  )}
+                </div>
+              )}
               {searchNotice && (
                 <p className="search-notice" role="status">
                   {searchNotice}
@@ -676,7 +822,7 @@ export default function BookApp({ name }: { name: string }) {
               )}
               <div className="book-grid">
                 {display.map((b) => {
-                  const fit = assess(b, profile),
+                  const fit = assess(b, profile, candidates),
                     entry = profile.entries.find((e) => e.bookId === b.id);
                   return (
                     <article className="book-card" key={b.id}>
@@ -733,6 +879,30 @@ export default function BookApp({ name }: { name: string }) {
                             ? `For your ${fit.positive[0].toLowerCase()} side`
                             : "A fresh discovery"}
                       </p>
+                      {view === "Discover" && query.trim().length < 2 && (
+                        <div className="recommendation-actions">
+                          <button
+                            className="button secondary"
+                            disabled={busy}
+                            aria-label={`Accept ${b.title} and save to my shelf`}
+                            onClick={() => update(
+                              b,
+                              { status: "saved" },
+                              `${b.title} accepted and added to your shelf.`,
+                            )}
+                          >
+                            <Check size={15} /> Accept
+                          </button>
+                          <button
+                            className="button secondary"
+                            disabled={busy}
+                            aria-label={`Dismiss ${b.title} recommendation`}
+                            onClick={() => dismissRecommendation(b)}
+                          >
+                            <X size={15} /> Dismiss
+                          </button>
+                        </div>
+                      )}
                       <button
                         className="compare-link"
                         onClick={() => openBook(b, "Compare formats")}
@@ -744,39 +914,54 @@ export default function BookApp({ name }: { name: string }) {
                   );
                 })}
               </div>
-              {display.length === 0 && !searching && (
-                <div className="empty-state">
-                  <BookOpen size={34} />
-                  <h3>
-                    {view === "My shelf"
-                      ? "A good story starts here."
-                      : "No books found just yet."}
-                  </h3>
-                  <p>
-                    {view === "My shelf"
-                      ? "Save a book from Discover to start your collection."
-                      : "Try another title, author, mood, or genre."}
-                  </p>
-                  <button
-                    className="button primary"
-                    onClick={() => {
-                      setQuery("");
-                      setGenre("All books");
-                      setShelfTab("All");
-                      if (view === "My shelf") setView("Discover");
-                    }}
-                  >
-                    {view === "My shelf" ? "Discover books" : "Clear filters"}
-                  </button>
-                </div>
-              )}
+              {display.length === 0 &&
+                ready &&
+                !searching &&
+                !(view === "Discover" && catalogLoading) && (
+                  <div className="empty-state">
+                    <BookOpen size={34} />
+                    <h3>
+                      {view === "My shelf"
+                        ? "A good story starts here."
+                        : !query && genre === "All books" && candidates.length > 0
+                          ? "You’re all caught up."
+                          : "No books found just yet."}
+                    </h3>
+                    <p>
+                      {view === "My shelf"
+                        ? "Save a book from Discover to start your collection."
+                        : !query && genre === "All books" && candidates.length > 0
+                          ? "You’ve accepted or dismissed every current pick. Search for another book or check back for fresh recommendations."
+                          : "Try another title, author, mood, or genre."}
+                    </p>
+                    <button
+                      className="button primary"
+                      onClick={() => {
+                        if (view === "Discover" && !query && genre === "All books" && candidates.length > 0) {
+                          loadCatalog();
+                          return;
+                        }
+                        setQuery("");
+                        setGenre("All books");
+                        setShelfTab("All");
+                        if (view === "My shelf") setView("Discover");
+                      }}
+                    >
+                      {view === "My shelf"
+                        ? "Discover books"
+                        : !query && genre === "All books" && candidates.length > 0
+                          ? "Check for new picks"
+                          : "Clear filters"}
+                    </button>
+                  </div>
+                )}
             </section>
           )}
           {view === "My taste" && (
             <div className="taste-layout">
               <div className="preferences">
                 <section className="settings-section">
-                  <h2>Your genres and collections</h2>
+                  <h2>Your favourite genres</h2>
                   <p>
                     Choose the genres you reach for. You can change these
                     anytime.
@@ -1118,6 +1303,16 @@ export default function BookApp({ name }: { name: string }) {
                     ? "On your shelf"
                     : "Save to my shelf"}
                 </button>
+                {recommended.some((pick) => pick.book.id === selected.id) && (
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    aria-label={`Dismiss ${selected.title} recommendation`}
+                    onClick={() => dismissRecommendation(selected)}
+                  >
+                    <X size={16} /> Dismiss recommendation
+                  </button>
+                )}
               </div>
             </div>
             <div className="dialog-tabs">
@@ -1139,20 +1334,69 @@ export default function BookApp({ name }: { name: string }) {
               )}
               {modalTab === "About the book" && (
                 <>
-                  <p className="synopsis">{selected.description}</p>
+                  {detailsLoading && <p role="status">Loading book details…</p>}
+                  <p className="synopsis">
+                    {selected.description ||
+                      (detailsLoading
+                        ? ""
+                        : "A synopsis is not available from the catalog sources for this book.")}
+                  </p>
+                  {(detailsError || details?.notice) && (
+                    <p role="status">{detailsError || details?.notice}</p>
+                  )}
+                  {(detailsError || details?.stale || details?.notice) && (
+                    <button
+                      className="button secondary"
+                      disabled={detailsLoading}
+                      onClick={() => setDetailsRetry((value) => value + 1)}
+                    >
+                      Try book details again
+                    </button>
+                  )}
+                  {details?.sources.length ? (
+                    <p className="search-notice">
+                      {details.sources.map((source, index) => (
+                        <span key={source.url}>
+                          {index > 0 && " · "}
+                          <a
+                            href={source.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            {source.name}
+                          </a>
+                        </span>
+                      ))}
+                      {details.fetchedAt &&
+                        ` · ${details.stale ? "Last updated" : "Updated"} ${new Date(details.fetchedAt).toLocaleDateString()}`}
+                    </p>
+                  ) : null}
                   <div className="fit-card">
                     <h3>
                       <Sparkles size={18} />
-                      {assess(selected, profile).verdict}
+                      {assess(selected, profile, candidates).verdict}
                     </h3>
-                    <p>{assess(selected, profile).reason}</p>
-                    <span>{assess(selected, profile).caution}</span>
+                    <p>{assess(selected, profile, candidates).reason}</p>
+                    <span>{assess(selected, profile, candidates).caution}</span>
                   </div>
+                  <h3>Subjects and themes</h3>
                   <div className="trait-tags">
-                    {selected.tags.map((t) => (
+                    {[
+                      ...new Set([
+                        ...(selected.subjects || []),
+                        ...selected.tags,
+                      ]),
+                    ].map((t) => (
                       <span key={t}>{t}</span>
                     ))}
                   </div>
+                  {!detailsLoading &&
+                    !(selected.subjects?.length || selected.tags.length) && (
+                      <p>
+                        No subjects or themes are listed by the catalog sources
+                        yet.
+                      </p>
+                    )}
                   <button
                     className="button secondary"
                     onClick={() => {
@@ -1301,11 +1545,11 @@ export default function BookApp({ name }: { name: string }) {
                         : [
                             {
                               name: "Amazon",
-                              url: `https://${profile.preferences.country === "CA" ? "www.amazon.ca" : profile.preferences.country === "GB" ? "www.amazon.co.uk" : "www.amazon.com"}/s?k=${selected.isbn}`,
+                              url: `https://${profile.preferences.country === "CA" ? "www.amazon.ca" : profile.preferences.country === "GB" ? "www.amazon.co.uk" : "www.amazon.com"}/s?k=${encodeURIComponent(selected.isbn || selected.title + " " + selected.author)}`,
                             },
                             {
                               name: "WorldCat libraries",
-                              url: `https://search.worldcat.org/search?q=bn%3A${selected.isbn}`,
+                              url: `https://search.worldcat.org/search?q=${encodeURIComponent(selected.isbn ? "bn:" + selected.isbn : selected.title + " " + selected.author)}`,
                             },
                           ]
                     ).map((s) => (
@@ -1509,7 +1753,7 @@ export default function BookApp({ name }: { name: string }) {
                   <p>{m.content}</p>
                   {m.books && (
                     <div className="chat-books">
-                      {m.books.map((id) => {
+                      {m.books.filter((id) => !profile.dismissedBookIds?.includes(id)).map((id) => {
                         const b = library.find((x) => x.id === id);
                         return b ? (
                           <button

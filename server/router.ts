@@ -1,6 +1,9 @@
 import * as auth from "./routes/auth";
+import * as google from "./routes/google-auth";
 import * as profile from "./routes/profile";
 import * as books from "./routes/books";
+import * as catalog from "./routes/catalog";
+import * as bookDetails from "./routes/book-details";
 import * as offers from "./routes/offers";
 import * as agent from "./routes/agent";
 export async function handleApi(request: Request): Promise<Response> {
@@ -15,9 +18,13 @@ export async function handleApi(request: Request): Promise<Response> {
       Partial<Record<string, (request: Request) => Promise<Response>>>
     > = {
       "/api/auth": auth,
+      "/api/auth/google": { POST: google.start },
+      "/api/auth/google/callback": { GET: google.callback },
       "/api/logout": { POST: auth.logout },
       "/api/profile": profile,
       "/api/books": books,
+      "/api/catalog": catalog,
+      "/api/books/details": bookDetails,
       "/api/offers": offers,
       "/api/agent": agent,
     };
@@ -34,7 +41,8 @@ export async function handleApi(request: Request): Promise<Response> {
 }
 export function secureResponse(response: Response) {
   response.headers.set("X-Content-Type-Options", "nosniff");
-  response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  if (!response.headers.has("Referrer-Policy"))
+    response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set(
     "Content-Security-Policy",
