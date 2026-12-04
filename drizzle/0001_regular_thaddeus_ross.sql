@@ -1,0 +1,1 @@
+ALTER TABLE `reader_profiles` ADD `custom_books` text DEFAULT '[]' NOT NULL;
