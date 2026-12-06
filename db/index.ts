@@ -1,6 +1,6 @@
-import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 let database: DatabaseSync | undefined;
 export function getDb(): DatabaseSync {
   if (database) return database;

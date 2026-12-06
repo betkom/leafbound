@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z as zod } from "zod";
 import type { Book } from "./catalog";
 import {
   fromGoogle,
@@ -24,8 +24,8 @@ export async function searchBooks(
     }).toString();
     const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
     if (!response.ok) throw Error(`HTTP ${response.status}`);
-    const data = z
-      .object({ items: z.array(z.unknown()).default([]) })
+    const data = zod
+      .object({ items: zod.array(zod.unknown()).default([]) })
       .parse(await response.json());
     const books: Book[] = [];
     for (const item of data.items) {
@@ -53,8 +53,8 @@ export async function searchBooks(
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw Error(`HTTP ${response.status}`);
-    const data = z
-      .object({ docs: z.array(z.unknown()) })
+    const data = zod
+      .object({ docs: zod.array(zod.unknown()) })
       .parse(await response.json());
     const books: Book[] = [];
     for (const doc of data.docs) {

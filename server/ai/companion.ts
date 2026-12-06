@@ -1,67 +1,19 @@
 import { createHash } from "node:crypto";
-import { getDb } from "../../db";
 import { getTrendingCatalog } from "../../features/books/catalog-server";
 import {
   type Profile,
   allBooks,
-  recommend,
   assess,
+  recommend,
 } from "../../features/books/recommendations";
-export function modelConfiguration() {
-  const provider = process.env.AI_PROVIDER || "openrouter";
-  const defaults: Record<
-    string,
-    { base: string; model: string; label: string }
-  > = {
-    openrouter: {
-      base: "https://openrouter.ai/api/v1",
-      model: "openrouter/free",
-      label: "OpenRouter",
-    },
-    openai: {
-      base: "https://api.openai.com/v1",
-      model: "gpt-6-luna",
-      label: "OpenAI",
-    },
-    ollama: {
-      base: "http://127.0.0.1:11434/v1",
-      model: "qwen3.5:4b",
-      label: "Local Ollama",
-    },
-    compatible: { base: "", model: "", label: "Configured model" },
-  };
-  const preset = defaults[provider];
-  if (!preset)
-    return {
-      available: false,
-      provider: "Personalized recommendations",
-      model: "",
-    };
-  const base = (process.env.AI_BASE_URL || preset.base).replace(/\/$/, "");
-  const key =
-    process.env.AI_API_KEY ||
-    (provider === "openai" ? process.env.OPENAI_API_KEY : "") ||
-    "";
-  const model = process.env.AI_MODEL || preset.model;
-  let allowed = false;
-  try {
-    const url = new URL(base);
-    allowed =
-      url.protocol === "https:" ||
-      (provider === "ollama" &&
-        url.protocol === "http:" &&
-        ["127.0.0.1", "localhost", "host.docker.internal", "[::1]"].includes(
-          url.hostname,
-        ));
-  } catch {}
-  return {
-    available: allowed && !!model && (provider === "ollama" || !!key),
-    provider: preset.label,
-    model,
-    base,
-    key,
-  };
-}
+import { buildAdviceContext } from "./advice-context";
+import {
+  cacheAdviceAnswer,
+  readCachedAdvice,
+  recordAdviceRequest,
+} from "./advice-store";
+import { modelConfiguration } from "./model-configuration";
+export { modelConfiguration } from "./model-configuration";
 export async function getAdvice(
   userId: string,
   profile: Profile,
@@ -71,8 +23,10 @@ export async function getAdvice(
   const catalog = await getTrendingCatalog();
   const library = allBooks(profile, catalog.books);
   const dismissed = new Set(profile.dismissedBookIds || []);
-  const mentioned = library.find((b) =>
-    !dismissed.has(b.id) && message.toLowerCase().includes(b.title.toLowerCase()),
+  const mentioned = library.find(
+    (book) =>
+      !dismissed.has(book.id) &&
+      message.toLowerCase().includes(book.title.toLowerCase()),
   );
   const picks = mentioned
     ? [assess(mentioned, profile, catalog.books)]
@@ -81,41 +35,16 @@ export async function getAdvice(
     answer: mentioned
       ? `${picks[0].verdict}: ${mentioned.title}. ${picks[0].reason} ${picks[0].caution}`
       : picks.length
-        ? `I would try ${picks.map((p) => p.book.title).join(", ")}. ${picks[0].reason} ${picks[0].caution}`
+        ? `I would try ${picks.map((recommendation) => recommendation.book.title).join(", ")}. ${picks[0].reason} ${picks[0].caution}`
         : "You have explored this collection. Search for another author or title to discover more.",
-    books: picks.map((p) => p.book.id),
+    books: picks.map((recommendation) => recommendation.book.id),
     mode: "personalized",
     notice: (catalog.notice || null) as string | null,
     cached: false,
   };
   const config = modelConfiguration();
   if (!config.available || !profile.preferences.aiConsent) return result;
-  const compact = (b: ReturnType<typeof allBooks>[number] | undefined) =>
-    b
-      ? {
-          title: b.title,
-          author: b.author,
-          genre: b.genre,
-          collections: b.collections,
-          subjects: b.subjects,
-          tags: b.tags,
-          description: b.description.slice(0, 600),
-        }
-      : null;
-  const context = {
-    preferences: profile.preferences,
-    ratings: [...profile.entries]
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .filter((e) => e.rating || e.note)
-      .slice(0, 12)
-      .map((e) => ({
-        book: compact(library.find((b) => b.id === e.bookId)),
-        rating: e.rating,
-        format: e.format,
-        note: e.note.slice(0, 250),
-      })),
-    candidates: picks.map((p) => ({ ...p, book: compact(p.book) })),
-  };
+  const context = buildAdviceContext(profile, library, picks);
   const key = createHash("sha256")
     .update(
       JSON.stringify({
@@ -129,20 +58,11 @@ export async function getAdvice(
       }),
     )
     .digest("hex");
-  const db = getDb();
-  const cached = db
-    .prepare("SELECT answer FROM agent_cache WHERE key=? AND expires_at>?")
-    .get(key, Date.now()) as { answer: string } | undefined;
+  const cached = readCachedAdvice(key);
   if (cached)
     return { ...result, answer: cached.answer, mode: "ai", cached: true };
   const now = Date.now();
-  db.prepare("DELETE FROM agent_usage WHERE reset_at<=?").run(now);
-  db.prepare(
-    "INSERT INTO agent_usage(user_id,count,reset_at) VALUES(?,1,?) ON CONFLICT(user_id) DO UPDATE SET count=count+1",
-  ).run(userId, now + 3600000);
-  const usage = db
-    .prepare("SELECT count FROM agent_usage WHERE user_id=?")
-    .get(userId) as { count: number };
+  const usage = recordAdviceRequest(userId, now);
   if (usage.count > 20)
     return {
       ...result,
@@ -158,7 +78,9 @@ export async function getAdvice(
       },
       body: JSON.stringify({
         model: config.model,
-        ...(config.provider === "OpenRouter" ? {reasoning: {effort: "none"}} : {}),
+        ...(config.provider === "OpenRouter"
+          ? { reasoning: { effort: "none" } }
+          : {}),
         max_tokens: 450,
         temperature: 0.4,
         stream: false,
@@ -198,10 +120,7 @@ export async function getAdvice(
     };
     const answer = body.choices?.[0]?.message?.content?.trim();
     if (!answer) throw Error("No response");
-    db.prepare("DELETE FROM agent_cache WHERE expires_at<=?").run(now);
-    db.prepare(
-      "INSERT OR REPLACE INTO agent_cache(key,answer,expires_at) VALUES(?,?,?)",
-    ).run(key, answer.slice(0, 4000), now + 3600000);
+    cacheAdviceAnswer(key, answer, now);
     return { ...result, answer: answer.slice(0, 4000), mode: "ai" };
   } catch {
     return {

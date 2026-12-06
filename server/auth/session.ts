@@ -7,8 +7,8 @@ export function getUser(request: Request): User | null {
   const token = request.headers
     .get("cookie")
     ?.split(";")
-    .map((s) => s.trim())
-    .find((s) => s.startsWith("leafbound_session="))
+    .map((subject) => subject.trim())
+    .find((cookiePart) => cookiePart.startsWith("leafbound_session="))
     ?.slice("leafbound_session=".length);
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const row = getDb()
@@ -16,8 +16,7 @@ export function getUser(request: Request): User | null {
       "SELECT a.id,a.name,a.email FROM sessions s JOIN accounts a ON a.id=s.user_id WHERE s.token_hash=? AND s.expires_at>?",
     )
     .get(digest(token), Date.now()) as
-    | { id: string; name: string; email: string }
-    | undefined;
+    { id: string; name: string; email: string } | undefined;
   return row ? { userId: row.id, name: row.name, email: row.email } : null;
 }
 export function sessionCookie(request: Request, userId: string) {

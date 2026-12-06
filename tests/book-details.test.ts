@@ -4,17 +4,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getDb } from "../db";
-import type { Book } from "../features/books/catalog";
-import { defaults } from "../features/books/recommendations";
 import { getBookDetails } from "../features/books/book-details-server";
+import type { Book } from "../features/books/catalog";
 import {
   findCatalogBook,
   getTrendingCatalog,
   rememberBooks,
 } from "../features/books/catalog-server";
 import { readProfile, writeProfile } from "../features/books/profile-server";
-import { handleApi } from "../server/router";
+import { defaults } from "../features/books/recommendations";
 import { sessionCookie } from "../server/auth/session";
+import { handleApi } from "../server/router";
 
 const folder = await mkdtemp(path.join(tmpdir(), "leafbound-details-"));
 process.env.DATABASE_PATH = path.join(folder, "details.db");
@@ -196,7 +196,9 @@ try {
   assert.equal(google.book.description, "A full Google volume synopsis.");
   const edition = await getBookDetails({ ...base, id: "google-volume2" });
   assert.equal(edition.book.description, "A plain string synopsis.");
-  assert.ok(edition.sources.some((s) => s.url.endsWith("/works/OL12W")));
+  assert.ok(
+    edition.sources.some((source) => source.url.endsWith("/works/OL12W")),
+  );
 
   const missingBook = { ...base, id: "openlibrary-OL14W", isbn: "" };
   const missing = await getBookDetails(missingBook);

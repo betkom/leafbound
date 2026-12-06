@@ -1,9 +1,9 @@
-import { z } from "zod";
+import { z as zod } from "zod";
 import { getDb } from "../../db";
+import { enrichBookFromCache } from "./book-details-server";
 import { bookSchema } from "./book-schema";
 import type { Book, TrendingCatalog } from "./catalog";
 import { fromOpenLibrary, openLibraryDocument } from "./catalog-provider";
-import { enrichBookFromCache } from "./book-details-server";
 
 export const openLibraryFields =
   "key,title,author_name,isbn,subject,cover_i,first_publish_year,number_of_pages_median";
@@ -39,7 +39,7 @@ function cachedCatalog(): TrendingCatalog | undefined {
   if (!row) return;
   return {
     ...source,
-    books: z
+    books: zod
       .array(bookSchema)
       .parse(JSON.parse(row.payload))
       .map(enrichBookFromCache),
@@ -78,15 +78,16 @@ async function refresh(cached?: TrendingCatalog): Promise<TrendingCatalog> {
       signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw Error(`HTTP ${response.status}`);
-    const data = z
-      .object({ works: z.array(z.unknown()).max(1000) })
+    const data = zod
+      .object({ works: zod.array(zod.unknown()).max(1000) })
       .parse(await response.json());
     const books: Book[] = [];
     for (const item of data.works) {
       const parsed = openLibraryDocument.safeParse(item);
       if (!parsed.success) continue;
       const book = enrichBookFromCache(fromOpenLibrary(parsed.data));
-      if (!books.some((b) => b.id === book.id)) books.push(book);
+      if (!books.some((candidateBook) => candidateBook.id === book.id))
+        books.push(book);
       if (books.length === 50) break;
     }
     if (!books.length) throw Error("No usable books in the trending response");

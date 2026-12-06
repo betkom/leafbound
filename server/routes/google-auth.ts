@@ -1,4 +1,9 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from "node:crypto";
 import { getDb } from "../../db";
 import { googleConfiguration, googleIdentity } from "../auth/google";
 import {
@@ -9,7 +14,8 @@ import {
 } from "../auth/session";
 
 const lifetime = 10 * 60;
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const digest = (value: string) =>
+  createHash("sha256").update(value).digest("hex");
 function stateCookie(request: Request, state: string, age = lifetime) {
   const secure =
     new URL(process.env.APP_ORIGIN || request.url).protocol === "https:";
@@ -33,14 +39,19 @@ export async function start(request: Request) {
   const config = googleConfiguration();
   if (!config)
     return Response.json(
-      { error: "Google sign-in is not configured yet. Please try again later." },
+      {
+        error: "Google sign-in is not configured yet. Please try again later.",
+      },
       { status: 503, headers: { "Cache-Control": "no-store" } },
     );
   const network =
     request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "direct";
   if (!allowAttempt("google:" + digest(network), 40))
     return Response.json(
-      { error: "Too many sign-in attempts. Please wait 15 minutes and try again." },
+      {
+        error:
+          "Too many sign-in attempts. Please wait 15 minutes and try again.",
+      },
       { status: 429 },
     );
   const state = randomBytes(32).toString("hex");
@@ -53,8 +64,9 @@ export async function start(request: Request) {
     .get("cookie")
     ?.match(/(?:^|;\s*)leafbound_oauth=([a-f0-9]{64})(?:;|$)/)?.[1];
   if (previous)
-    db.prepare("DELETE FROM oauth_attempts WHERE state_hash=?")
-      .run(digest(previous));
+    db.prepare("DELETE FROM oauth_attempts WHERE state_hash=?").run(
+      digest(previous),
+    );
   db.prepare(
     "INSERT INTO oauth_attempts(state_hash,verifier,nonce,expires_at) VALUES(?,?,?,?)",
   ).run(digest(state), verifier, nonce, Date.now() + lifetime * 1000);
@@ -98,8 +110,7 @@ export async function callback(request: Request) {
       "DELETE FROM oauth_attempts WHERE state_hash=? RETURNING verifier,nonce,expires_at",
     )
     .get(digest(state)) as
-    | { verifier: string; nonce: string; expires_at: number }
-    | undefined;
+    { verifier: string; nonce: string; expires_at: number } | undefined;
   if (!attempt || attempt.expires_at <= Date.now())
     return redirect(request, "invalid_state");
   if (params.has("error"))
@@ -113,14 +124,21 @@ export async function callback(request: Request) {
   if (!code || code.length > 4096) return redirect(request, "failed");
   try {
     const user = await googleIdentity(
-      config, code, attempt.verifier, attempt.nonce,
+      config,
+      code,
+      attempt.verifier,
+      attempt.nonce,
     );
     const account = getDb()
       .prepare(
         "INSERT INTO accounts(id,google_sub,email,name,created_at) VALUES(?,?,?,?,?) ON CONFLICT(google_sub) DO UPDATE SET email=excluded.email,name=excluded.name RETURNING id",
       )
       .get(
-        randomUUID(), user.sub, user.email, user.name, new Date().toISOString(),
+        randomUUID(),
+        user.sub,
+        user.email,
+        user.name,
+        new Date().toISOString(),
       ) as { id: string };
     // Replace any previous app session when the reader chooses a Google account.
     signOut(request);

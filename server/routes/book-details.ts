@@ -1,7 +1,7 @@
-import { getUser } from "../auth/session";
+import { getBookDetails } from "../../features/books/book-details-server";
 import { findCatalogBook } from "../../features/books/catalog-server";
 import { readProfile } from "../../features/books/profile-server";
-import { getBookDetails } from "../../features/books/book-details-server";
+import { getUser } from "../auth/session";
 
 export async function GET(request: Request) {
   const user = getUser(request);
@@ -15,7 +15,9 @@ export async function GET(request: Request) {
     return Response.json({ error: "Invalid book ID." }, { status: 400 });
   const book =
     findCatalogBook(id) ||
-    (await readProfile(user.userId)).customBooks?.find((b) => b.id === id);
+    (await readProfile(user.userId)).customBooks?.find(
+      (candidateBook) => candidateBook.id === id,
+    );
   if (!book)
     return Response.json({ error: "Book not found." }, { status: 404 });
   return Response.json(await getBookDetails(book), {

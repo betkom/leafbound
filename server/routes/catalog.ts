@@ -1,5 +1,5 @@
-import { getUser } from "../auth/session";
 import { getTrendingCatalog } from "../../features/books/catalog-server";
+import { getUser } from "../auth/session";
 
 export async function GET(request: Request) {
   if (!getUser(request))

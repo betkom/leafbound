@@ -1,6 +1,6 @@
 import { getDb } from "../../db";
-import { normalizeProfile, type Profile } from "./recommendations";
 import { enrichBookFromCache } from "./book-details-server";
+import { normalizeProfile, type Profile } from "./recommendations";
 export async function readProfile(userId: string): Promise<Profile> {
   const row = getDb()
     .prepare(
@@ -19,31 +19,33 @@ export async function readProfile(userId: string): Promise<Profile> {
   );
   profile.dismissedBookIds = (
     getDb()
-      .prepare("SELECT book_id FROM dismissed_recommendations WHERE user_id=? ORDER BY book_id")
+      .prepare(
+        "SELECT book_id FROM dismissed_recommendations WHERE user_id=? ORDER BY book_id",
+      )
       .all(userId) as { book_id: string }[]
   ).map((row) => row.book_id);
   profile.customBooks = profile.customBooks?.map(enrichBookFromCache);
   return profile;
 }
-export async function writeProfile(userId: string, p: Profile) {
+export async function writeProfile(userId: string, profile: Profile) {
   const db = getDb();
   db.exec("BEGIN IMMEDIATE");
   try {
     db.prepare(
       `INSERT INTO reader_profiles(user_id,preferences,entries,custom_books,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET preferences=excluded.preferences,entries=excluded.entries,custom_books=excluded.custom_books,updated_at=excluded.updated_at`,
-    )
-    .run(
+    ).run(
       userId,
-      JSON.stringify(p.preferences),
-      JSON.stringify(p.entries),
-      JSON.stringify(p.customBooks || []),
+      JSON.stringify(profile.preferences),
+      JSON.stringify(profile.entries),
+      JSON.stringify(profile.customBooks || []),
       new Date().toISOString(),
     );
     // Dismissals survive stale clients, profile imports, and ordinary shelf edits.
     const dismiss = db.prepare(
       "INSERT OR IGNORE INTO dismissed_recommendations(user_id,book_id) VALUES(?,?)",
     );
-    for (const bookId of p.dismissedBookIds || []) dismiss.run(userId, bookId);
+    for (const bookId of profile.dismissedBookIds || [])
+      dismiss.run(userId, bookId);
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");

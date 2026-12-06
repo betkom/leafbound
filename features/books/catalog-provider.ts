@@ -1,36 +1,38 @@
-import { z } from "zod";
-import type { Book } from "./catalog";
+import { z as zod } from "zod";
 import { bookSchema } from "./book-schema";
+import type { Book } from "./catalog";
 
-const strings = z.array(z.string()).optional().catch(undefined);
-export const openLibraryDocument = z.object({
-  key: z.string().regex(/^\/works\/OL\d+W$/),
-  title: z.string().trim().min(1),
+const strings = zod.array(zod.string()).optional().catch(undefined);
+export const openLibraryDocument = zod.object({
+  key: zod.string().regex(/^\/works\/OL\d+W$/),
+  title: zod.string().trim().min(1),
   author_name: strings,
   isbn: strings,
   subject: strings,
-  cover_i: z.number().int().positive().optional().catch(undefined),
-  first_publish_year: z.number().int().optional().catch(undefined),
-  number_of_pages_median: z.number().int().optional().catch(undefined),
+  cover_i: zod.number().int().positive().optional().catch(undefined),
+  first_publish_year: zod.number().int().optional().catch(undefined),
+  number_of_pages_median: zod.number().int().optional().catch(undefined),
 });
-export const googleDocument = z.object({
-  id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
-  volumeInfo: z.object({
-    title: z.string().trim().min(1),
+export const googleDocument = zod.object({
+  id: zod.string().regex(/^[a-zA-Z0-9_-]+$/),
+  volumeInfo: zod.object({
+    title: zod.string().trim().min(1),
     authors: strings,
     categories: strings,
-    description: z.string().optional(),
-    pageCount: z.number().int().optional(),
-    publishedDate: z.string().optional(),
-    industryIdentifiers: z
-      .array(z.object({ type: z.string(), identifier: z.string() }))
+    description: zod.string().optional(),
+    pageCount: zod.number().int().optional(),
+    publishedDate: zod.string().optional(),
+    industryIdentifiers: zod
+      .array(zod.object({ type: zod.string(), identifier: zod.string() }))
       .optional(),
   }),
 });
 export function normalizeSubjects(values: string[] = []) {
   return [
     ...new Set(
-      values.map((s) => s.trim().toLowerCase().slice(0, 100)).filter(Boolean),
+      values
+        .map((subject) => subject.trim().toLowerCase().slice(0, 100))
+        .filter(Boolean),
     ),
   ].slice(0, 100);
 }
@@ -46,14 +48,14 @@ export function genreFor(values: string[]) {
   return "Unclassified";
 }
 const validIsbn = (values: string[]) =>
-  values.find((s) => /^\d{13}$/.test(s)) ||
-  values.find((s) => /^\d{9}[\dX]$/.test(s)) ||
+  values.find((isbn) => /^\d{13}$/.test(isbn)) ||
+  values.find((value) => /^\d{9}[\dX]$/.test(value)) ||
   "";
-const bounded = (n: number | undefined, max: number) =>
-  Math.min(max, Math.max(0, n || 0));
+const bounded = (total: number | undefined, max: number) =>
+  Math.min(max, Math.max(0, total || 0));
 
 export function fromOpenLibrary(
-  data: z.infer<typeof openLibraryDocument>,
+  data: zod.infer<typeof openLibraryDocument>,
 ): Book {
   const categories = normalizeSubjects(data.subject);
   return bookSchema.parse({
@@ -71,20 +73,26 @@ export function fromOpenLibrary(
     color: "#657d66",
   });
 }
-export function fromGoogle(data: z.infer<typeof googleDocument>): Book {
-  const v = data.volumeInfo;
-  const categories = normalizeSubjects(v.categories);
+export function fromGoogle(data: zod.infer<typeof googleDocument>): Book {
+  const volume = data.volumeInfo;
+  const categories = normalizeSubjects(volume.categories);
   return bookSchema.parse({
     id: `google-${data.id}`,
-    title: v.title.slice(0, 240),
-    author: (v.authors?.join(", ") || "Unknown author").slice(0, 240),
-    isbn: validIsbn((v.industryIdentifiers || []).map((i) => i.identifier)),
+    title: volume.title.slice(0, 240),
+    author: (volume.authors?.join(", ") || "Unknown author").slice(0, 240),
+    isbn: validIsbn(
+      (volume.industryIdentifiers || []).map(
+        (industryIdentifier) => industryIdentifier.identifier,
+      ),
+    ),
     genre: genreFor(categories),
     subjects: categories,
     tags: [],
-    description: (v.description || "").replace(/<[^>]*>/g, "").slice(0, 4000),
-    pages: bounded(v.pageCount, 100000),
-    year: bounded(Number(v.publishedDate?.slice(0, 4)) || 0, 3000),
+    description: (volume.description || "")
+      .replace(/<[^>]*>/g, "")
+      .slice(0, 4000),
+    pages: bounded(volume.pageCount, 100000),
+    year: bounded(Number(volume.publishedDate?.slice(0, 4)) || 0, 3000),
     color: "#657d66",
   });
 }
