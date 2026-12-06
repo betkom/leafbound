@@ -4,17 +4,17 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getDb } from "../db";
-import { handleApi } from "../server/router";
-import { sessionCookie } from "../server/auth/session";
+import {
+  fromOpenLibrary,
+  openLibraryDocument,
+} from "../features/books/catalog-provider";
 import {
   findCatalogBook,
   getTrendingCatalog,
 } from "../features/books/catalog-server";
 import { searchBooks } from "../features/books/search-server";
-import {
-  fromOpenLibrary,
-  openLibraryDocument,
-} from "../features/books/catalog-provider";
+import { sessionCookie } from "../server/auth/session";
+import { handleApi } from "../server/router";
 
 const folder = await mkdtemp(path.join(tmpdir(), "leafbound-catalog-"));
 process.env.DATABASE_PATH = path.join(folder, "catalog.db");
@@ -28,13 +28,13 @@ let mode: "ok" | "down" | "empty" | "malformed" = "ok";
 let generation = 0;
 const works = () => [
   { key: "invalid", title: "Rejected input" },
-  ...Array.from({ length: 55 }, (_, i) => ({
-    key: `/works/OL${generation * 100 + i + 1}W`,
-    title: `Live title ${generation}-${i + 1}`,
-    author_name: [`Writer ${i}`],
-    subject: [i ? "Science fiction" : "Nonfiction", "space exploration"],
+  ...Array.from({ length: 55 }, (ignoredValue, index) => ({
+    key: `/works/OL${generation * 100 + index + 1}W`,
+    title: `Live title ${generation}-${index + 1}`,
+    author_name: [`Writer ${index}`],
+    subject: [index ? "Science fiction" : "Nonfiction", "space exploration"],
     // Missing ISBN and author metadata must not remove a work from the popularity list.
-    ...(i ? { isbn: ["9780593135204"], cover_i: i + 1 } : {}),
+    ...(index ? { isbn: ["9780593135204"], cover_i: index + 1 } : {}),
   })),
 ];
 globalThis.fetch = (async (input) => {

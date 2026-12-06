@@ -14,6 +14,7 @@ await build({
 });
 for (const test of [
   "recommendations",
+  "discovery",
   "google-auth",
   "catalog",
   "book-details",

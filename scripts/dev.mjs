@@ -12,7 +12,11 @@ await build({
 const children = [
   spawn(
     process.execPath,
-    ["--env-file-if-exists=.env.local", "--env-file-if-exists=.env.ai.local", "dist/server.mjs"],
+    [
+      "--env-file-if-exists=.env.local",
+      "--env-file-if-exists=.env.ai.local",
+      "dist/server.mjs",
+    ],
     { stdio: "inherit" },
   ),
   spawn(
@@ -23,6 +27,6 @@ const children = [
 ];
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
-    children.forEach((c) => c.kill(signal));
+    children.forEach((childProcess) => childProcess.kill(signal));
     process.exit();
   });

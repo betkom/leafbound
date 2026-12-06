@@ -38,13 +38,13 @@ export const catalog: Book[] = [
     tags: ["reflective"],
   },
 ];
-export const trendingWorks = catalog.map((b, i) => ({
-  key: `/works/OL${i + 1}W`,
-  title: b.title,
-  author_name: [b.author],
-  isbn: b.isbn ? [b.isbn] : [],
-  subject: [b.genre, ...(b.subjects || []), ...b.tags],
-  first_publish_year: b.year,
-  number_of_pages_median: b.pages,
-  cover_i: i + 100,
+export const trendingWorks = catalog.map((book, index) => ({
+  key: `/works/OL${index + 1}W`,
+  title: book.title,
+  author_name: [book.author],
+  isbn: book.isbn ? [book.isbn] : [],
+  subject: [book.genre, ...(book.subjects || []), ...book.tags],
+  first_publish_year: book.year,
+  number_of_pages_median: book.pages,
+  cover_i: index + 100,
 }));

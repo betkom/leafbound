@@ -1,22 +1,20 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getDb } from "../db";
-import { handleApi } from "../server/router";
-import { sessionCookie } from "../server/auth/session";
-import { randomUUID } from "node:crypto";
+import { getTrendingCatalog } from "../features/books/catalog-server";
+import { matchesCategory } from "../features/books/collections";
 import {
+  defaults,
   normalizeProfile,
   recommend,
-  defaults,
 } from "../features/books/recommendations";
-import {
-  matchesCategory,
-} from "../features/books/collections";
+import { getAdvice, modelConfiguration } from "../server/ai/companion";
+import { sessionCookie } from "../server/auth/session";
+import { handleApi } from "../server/router";
 import { trendingWorks } from "./fixtures/catalog";
-import { getTrendingCatalog } from "../features/books/catalog-server";
-import { modelConfiguration, getAdvice } from "../server/ai/companion";
 const folder = await mkdtemp(path.join(tmpdir(), "leafbound-tests-"));
 process.env.DATABASE_PATH = path.join(folder, "test.db");
 process.env.APP_ORIGIN = "http://localhost:3000";
@@ -47,7 +45,10 @@ try {
   assert.equal((await handleApi(request("/api/profile"))).status, 401);
   function accountCookie(email: string) {
     const id = randomUUID();
-    getDb().prepare("INSERT INTO accounts(id,google_sub,email,name,created_at) VALUES(?,?,?,?,?)")
+    getDb()
+      .prepare(
+        "INSERT INTO accounts(id,google_sub,email,name,created_at) VALUES(?,?,?,?,?)",
+      )
       .run(id, id, email, "Test Reader", new Date().toISOString());
     return sessionCookie(request("/api/auth"), id).split(";")[0];
   }
@@ -74,7 +75,17 @@ try {
   assert.ok(stored.profile.preferences.genres.includes("Fantasy"));
   const otherCookie = accountCookie("other@example.test");
   assert.equal(
-    (await handleApi(request("/api/profile", "PUT", profile, cookie, "https://other.example"))).status,
+    (
+      await handleApi(
+        request(
+          "/api/profile",
+          "PUT",
+          profile,
+          cookie,
+          "https://other.example",
+        ),
+      )
+    ).status,
     403,
   );
   const isolated = (await (
@@ -106,37 +117,98 @@ try {
   const answer = (await advice.json()) as { books: string[]; mode: string };
   assert.equal(answer.mode, "personalized");
   assert.ok(
-    answer.books.some((id) =>
-      catalog
-        .find((b) => b.id === id)
-        ?.genre === "Fantasy",
+    answer.books.some(
+      (id) => catalog.find((book) => book.id === id)?.genre === "Fantasy",
     ),
   );
   const dismissedBook = recommend(profile, "", catalog)[0].book;
   const dismissedProfile = { ...profile, dismissedBookIds: [dismissedBook.id] };
-  const dismissed = await handleApi(request("/api/profile", "PUT", dismissedProfile, cookie));
+  const dismissed = await handleApi(
+    request("/api/profile", "PUT", dismissedProfile, cookie),
+  );
   assert.equal(dismissed.status, 200);
   const dismissalResult = await dismissed.json();
-  assert.deepEqual(dismissalResult.profile.dismissedBookIds, [dismissedBook.id]);
+  assert.deepEqual(dismissalResult.profile.dismissedBookIds, [
+    dismissedBook.id,
+  ]);
   assert.deepEqual(dismissalResult.profile.entries, []);
   assert.equal(dismissed.headers.get("cache-control"), "private, no-store");
-  const reloaded = await (await handleApi(request("/api/profile", "GET", undefined, cookie))).json();
+  const reloaded = await (
+    await handleApi(request("/api/profile", "GET", undefined, cookie))
+  ).json();
   assert.deepEqual(reloaded.profile.dismissedBookIds, [dismissedBook.id]);
-  assert.notEqual(recommend(reloaded.profile, "", catalog)[0].book.id, dismissedBook.id);
+  assert.notEqual(
+    recommend(reloaded.profile, "", catalog)[0].book.id,
+    dismissedBook.id,
+  );
   // An older tab or imported profile must not restore a dismissed recommendation.
-  const staleWrite = await handleApi(request("/api/profile", "PUT", profile, cookie));
+  const staleWrite = await handleApi(
+    request("/api/profile", "PUT", profile, cookie),
+  );
   assert.equal(staleWrite.status, 200);
-  assert.deepEqual((await staleWrite.json()).profile.dismissedBookIds, [dismissedBook.id]);
-  const clearedWrite = await handleApi(request("/api/profile", "PUT", { ...profile, dismissedBookIds: [] }, cookie));
-  assert.deepEqual((await clearedWrite.json()).profile.dismissedBookIds, [dismissedBook.id]);
-  const otherProfile = await (await handleApi(request("/api/profile", "GET", undefined, otherCookie))).json();
+  assert.deepEqual((await staleWrite.json()).profile.dismissedBookIds, [
+    dismissedBook.id,
+  ]);
+  const clearedWrite = await handleApi(
+    request(
+      "/api/profile",
+      "PUT",
+      { ...profile, dismissedBookIds: [] },
+      cookie,
+    ),
+  );
+  assert.deepEqual((await clearedWrite.json()).profile.dismissedBookIds, [
+    dismissedBook.id,
+  ]);
+  const otherProfile = await (
+    await handleApi(request("/api/profile", "GET", undefined, otherCookie))
+  ).json();
   assert.deepEqual(otherProfile.profile.dismissedBookIds, []);
   for (const invalid of ["not-an-array", [""], ["x".repeat(101)], [1]]) {
-    assert.equal((await handleApi(request("/api/profile", "PUT", { ...profile, dismissedBookIds: invalid }, cookie))).status, 400);
+    assert.equal(
+      (
+        await handleApi(
+          request(
+            "/api/profile",
+            "PUT",
+            { ...profile, dismissedBookIds: invalid },
+            cookie,
+          ),
+        )
+      ).status,
+      400,
+    );
   }
-  assert.equal((await handleApi(request("/api/profile", "PUT", dismissedProfile, undefined))).status, 401);
-  assert.equal((await handleApi(request("/api/profile", "PUT", dismissedProfile, cookie, "https://other.example"))).status, 403);
-  const nextAdvice = await handleApi(request("/api/agent", "POST", { message: "Recommend " + dismissedBook.title, history: [] }, cookie));
+  assert.equal(
+    (
+      await handleApi(
+        request("/api/profile", "PUT", dismissedProfile, undefined),
+      )
+    ).status,
+    401,
+  );
+  assert.equal(
+    (
+      await handleApi(
+        request(
+          "/api/profile",
+          "PUT",
+          dismissedProfile,
+          cookie,
+          "https://other.example",
+        ),
+      )
+    ).status,
+    403,
+  );
+  const nextAdvice = await handleApi(
+    request(
+      "/api/agent",
+      "POST",
+      { message: "Recommend " + dismissedBook.title, history: [] },
+      cookie,
+    ),
+  );
   const nextAnswer = await nextAdvice.json();
   assert.ok(nextAnswer.books.length > 0);
   assert.ok(!nextAnswer.books.includes(dismissedBook.id));
@@ -148,22 +220,65 @@ try {
     (await handleApi(request("/api/profile", "GET", undefined, cookie))).status,
     401,
   );
-  assert.deepEqual(
-    normalizeProfile({}),
-    { preferences: defaults, entries: [], customBooks: [], dismissedBookIds: [] },
-  );
+  assert.deepEqual(normalizeProfile({}), {
+    preferences: defaults,
+    entries: [],
+    customBooks: [],
+    dismissedBookIds: [],
+  });
   assert.equal(recommend(profile, "", catalog)[0].book.genre, "Fantasy");
-  assert.ok(matchesCategory(catalog.find((b) => b.genre === "Fantasy")!, "greek mythology"));
+  assert.ok(
+    matchesCategory(
+      catalog.find((book) => book.genre === "Fantasy")!,
+      "greek mythology",
+    ),
+  );
   const savedBook = catalog[0];
-  const savedProfile = { ...profile, customBooks: [savedBook], entries: [{
-    bookId: savedBook.id, status: "saved", rating: 0, format: "Paperback", note: "", updatedAt: new Date().toISOString(),
-  }] };
-  assert.equal((await handleApi(request("/api/profile", "PUT", savedProfile, otherCookie))).status, 200);
-  const restored = await (await handleApi(request("/api/profile", "GET", undefined, otherCookie))).json();
+  const savedProfile = {
+    ...profile,
+    customBooks: [savedBook],
+    entries: [
+      {
+        bookId: savedBook.id,
+        status: "saved",
+        rating: 0,
+        format: "Paperback",
+        note: "",
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  assert.equal(
+    (await handleApi(request("/api/profile", "PUT", savedProfile, otherCookie)))
+      .status,
+    200,
+  );
+  const restored = await (
+    await handleApi(request("/api/profile", "GET", undefined, otherCookie))
+  ).json();
   assert.equal(restored.profile.customBooks[0].id, savedBook.id);
-  assert.deepEqual(restored.profile.customBooks[0].subjects, savedBook.subjects);
-  assert.ok(!recommend(restored.profile, "", catalog).some((pick) => pick.book.id === savedBook.id));
-  assert.equal((await handleApi(request("/api/profile", "PUT", { ...savedProfile, customBooks: [] }, otherCookie))).status, 400);
+  assert.deepEqual(
+    restored.profile.customBooks[0].subjects,
+    savedBook.subjects,
+  );
+  assert.ok(
+    !recommend(restored.profile, "", catalog).some(
+      (pick) => pick.book.id === savedBook.id,
+    ),
+  );
+  assert.equal(
+    (
+      await handleApi(
+        request(
+          "/api/profile",
+          "PUT",
+          { ...savedProfile, customBooks: [] },
+          otherCookie,
+        ),
+      )
+    ).status,
+    400,
+  );
   process.env.AI_PROVIDER = "ollama";
   process.env.AI_BASE_URL = "http://127.0.0.1:11434/v1";
   assert.ok(modelConfiguration().available);
@@ -183,9 +298,7 @@ try {
     calls++;
     sent = JSON.parse(init?.body as string);
     return Response.json({
-      choices: [
-        { message: { content: "Try Circe for its mythology." } },
-      ],
+      choices: [{ message: { content: "Try Circe for its mythology." } }],
     });
   }) as typeof fetch;
   try {

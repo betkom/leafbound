@@ -1,7 +1,7 @@
-import { z } from "zod";
-import { getUser, validOrigin } from "../auth/session";
+import { z as zod } from "zod";
 import { readProfile } from "../../features/books/profile-server";
-import { modelConfiguration, getAdvice } from "../ai/companion";
+import { getAdvice, modelConfiguration } from "../ai/companion";
+import { getUser, validOrigin } from "../auth/session";
 export async function GET(request: Request) {
   if (!getUser(request))
     return Response.json({ error: "Please sign in." }, { status: 401 });
@@ -21,14 +21,14 @@ export async function POST(request: Request) {
     return Response.json({ error: "Please sign in." }, { status: 401 });
   if (!validOrigin(request))
     return Response.json({ error: "Invalid origin." }, { status: 403 });
-  const parsed = z
+  const parsed = zod
     .object({
-      message: z.string().trim().min(1).max(2000),
-      history: z
+      message: zod.string().trim().min(1).max(2000),
+      history: zod
         .array(
-          z.object({
-            role: z.enum(["user", "assistant"]),
-            content: z.string().max(4000),
+          zod.object({
+            role: zod.enum(["user", "assistant"]),
+            content: zod.string().max(4000),
           }),
         )
         .max(8)

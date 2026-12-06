@@ -1,11 +1,12 @@
+export { secureResponse } from "./http/security-headers";
+import * as agent from "./routes/agent";
 import * as auth from "./routes/auth";
-import * as google from "./routes/google-auth";
-import * as profile from "./routes/profile";
+import * as bookDetails from "./routes/book-details";
 import * as books from "./routes/books";
 import * as catalog from "./routes/catalog";
-import * as bookDetails from "./routes/book-details";
+import * as google from "./routes/google-auth";
 import * as offers from "./routes/offers";
-import * as agent from "./routes/agent";
+import * as profile from "./routes/profile";
 export async function handleApi(request: Request): Promise<Response> {
   try {
     const path = new URL(request.url).pathname;
@@ -38,16 +39,4 @@ export async function handleApi(request: Request): Promise<Response> {
       { status: 500 },
     );
   }
-}
-export function secureResponse(response: Response) {
-  response.headers.set("X-Content-Type-Options", "nosniff");
-  if (!response.headers.has("Referrer-Policy"))
-    response.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  response.headers.set("X-Frame-Options", "DENY");
-  // Open Library covers redirect through Archive.org and its image servers.
-  response.headers.set(
-    "Content-Security-Policy",
-    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https://covers.openlibrary.org https://archive.org https://*.archive.org data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-  );
-  return response;
 }

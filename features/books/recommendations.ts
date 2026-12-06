@@ -1,67 +1,38 @@
-import { type Book, type Format } from "./catalog";
+import { type Book } from "./catalog";
 import { bookFeatures } from "./collections";
-export type Entry = {
-  bookId: string;
-  status: "saved" | "reading" | "finished";
-  rating: number;
-  format: Format;
-  note: string;
-  updatedAt: string;
-};
-export type Preferences = {
-  genres: string[];
-  moods: string[];
-  formats: Format[];
-  country: "CA" | "US" | "GB";
-  avoid: string[];
-  aiConsent: boolean;
-};
-export type Profile = {
-  preferences: Preferences;
-  entries: Entry[];
-  customBooks?: Book[];
-  dismissedBookIds?: string[];
-};
-export function allBooks(
-  profile: Profile,
-  candidates: readonly Book[] = [],
-): Book[] {
-  return [
-    ...new Map(
-      [...candidates, ...(profile.customBooks || [])].map((b) => [b.id, b]),
-    ).values(),
-  ];
-}
-export const defaults: Preferences = {
-  genres: [],
-  moods: [],
-  formats: ["Paperback"],
-  country: "CA",
-  avoid: [],
-  aiConsent: false,
-};
+import { allBooks, type Profile } from "./profile";
+export { allBooks, defaults, normalizeProfile } from "./profile";
+export type { Entry, Preferences, Profile } from "./profile";
 export function tasteWeights(
   profile: Profile,
   candidates: readonly Book[] = [],
 ) {
   // Provider subjects can be arbitrary strings, including object property names.
   const weights: Record<string, number> = Object.create(null);
-  const add = (key: string, n: number) =>
-    (weights[key] = (weights[key] || 0) + n);
-  profile.preferences.genres.forEach((g) => add(g, 2));
-  profile.preferences.moods.forEach((t) => add(t, 1.4));
-  profile.preferences.avoid.forEach((t) => add(t, -4));
+  const add = (key: string, weightIncrement: number) =>
+    (weights[key] = (weights[key] || 0) + weightIncrement);
+  profile.preferences.genres.forEach((genre) => add(genre, 2));
+  profile.preferences.moods.forEach((feature) => add(feature, 1.4));
+  profile.preferences.avoid.forEach((feature) => add(feature, -4));
   const rated = profile.entries
-    .filter((e) => e.rating > 0)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  rated.forEach((e, i) => {
-    const b = allBooks(profile, candidates).find((x) => x.id === e.bookId);
-    if (!b) return;
-    const strength = (e.rating - 3) * Math.pow(0.97, i);
-    add(b.genre, strength * 0.8);
-    (b.collections || []).forEach((c) => add(c, strength * 0.7));
-    (b.subjects || []).forEach((s) => add(s, strength * 0.7));
-    b.tags.forEach((t) => add(t, strength / Math.sqrt(b.tags.length)));
+    .filter((entry) => entry.rating > 0)
+    .sort((leftEntry, rightEntry) =>
+      rightEntry.updatedAt.localeCompare(leftEntry.updatedAt),
+    );
+  rated.forEach((entry, index) => {
+    const book = allBooks(profile, candidates).find(
+      (candidateBook) => candidateBook.id === entry.bookId,
+    );
+    if (!book) return;
+    const strength = (entry.rating - 3) * Math.pow(0.97, index);
+    add(book.genre, strength * 0.8);
+    (book.collections || []).forEach((collection) =>
+      add(collection, strength * 0.7),
+    );
+    (book.subjects || []).forEach((value) => add(value, strength * 0.7));
+    book.tags.forEach((feature) =>
+      add(feature, strength / Math.sqrt(book.tags.length)),
+    );
   });
   // Explicit exclusions stay effective even after many positive ratings.
   profile.preferences.avoid.forEach((tag) => {
@@ -77,20 +48,32 @@ export function assess(
   const weights = tasteWeights(profile, candidates);
   const features = bookFeatures(book);
   const positive = features
-    .filter((t) => (weights[t] || 0) > 0.3)
-    .sort((a, b) => weights[b] - weights[a]);
-  const negative = features.filter((t) => (weights[t] || 0) < -0.3);
-  const raw = features.reduce((n, t) => n + (weights[t] || 0), 0);
+    .filter((feature) => (weights[feature] || 0) > 0.3)
+    .sort(
+      (leftRecommendation, candidateBook) =>
+        weights[candidateBook] - weights[leftRecommendation],
+    );
+  const negative = features.filter((feature) => (weights[feature] || 0) < -0.3);
+  const raw = features.reduce(
+    (weightIncrement, feature) => weightIncrement + (weights[feature] || 0),
+    0,
+  );
   const score = raw / Math.sqrt(features.length);
   const loved = profile.entries
-    .filter((e) => e.rating >= 4)
-    .map((e) => allBooks(profile, candidates).find((b) => b.id === e.bookId))
-    .filter((b): b is Book => !!b)
-    .find((b) => b.tags.some((t) => book.tags.includes(t)));
+    .filter((entry) => entry.rating >= 4)
+    .map((entry) =>
+      allBooks(profile, candidates).find(
+        (candidateBook) => candidateBook.id === entry.bookId,
+      ),
+    )
+    .filter((candidateBook): candidateBook is Book => !!candidateBook)
+    .find((candidateBook) =>
+      candidateBook.tags.some((feature) => book.tags.includes(feature)),
+    );
   const reason = positive.length
     ? `It matches your interest in ${positive
         .slice(0, 2)
-        .map((x) => x.toLowerCase())
+        .map((feature) => feature.toLowerCase())
         .join(
           " and ",
         )}${loved ? `, including what you enjoyed in ${loved.title}` : ""}.`
@@ -125,8 +108,8 @@ export function recommend(
     .toLowerCase()
     .split(/\W+/)
     .filter(
-      (t) =>
-        t.length > 2 &&
+      (feature) =>
+        feature.length > 2 &&
         ![
           "something",
           "book",
@@ -139,51 +122,32 @@ export function recommend(
           "for",
           "like",
           "recommend",
-        ].includes(t),
+        ].includes(feature),
     );
-  const excluded = new Set(
-    [
-      ...profile.entries.map((e) => e.bookId),
-      ...(profile.dismissedBookIds || []),
-    ],
-  );
+  const excluded = new Set([
+    ...profile.entries.map((entry) => entry.bookId),
+    ...(profile.dismissedBookIds || []),
+  ]);
   // Stable sorting retains the provider's popularity order when taste scores tie.
   return allBooks(profile, candidates)
-    .filter((b) => !excluded.has(b.id))
-    .map((b) => {
-      const result = assess(b, profile, candidates);
-      const text = [b.title, b.author, ...bookFeatures(b)]
+    .filter((book) => !excluded.has(book.id))
+    .map((book) => {
+      const result = assess(book, profile, candidates);
+      const text = [book.title, book.author, ...bookFeatures(book)]
         .join(" ")
         .toLowerCase();
       return {
         ...result,
         score:
           result.score +
-          tokens.reduce((n, t) => n + (text.includes(t) ? 2 : 0), 0),
+          tokens.reduce(
+            (total, feature) => total + (text.includes(feature) ? 2 : 0),
+            0,
+          ),
       };
     })
-    .sort((a, b) => b.score - a.score);
-}
-
-export function normalizeProfile(value: unknown): Profile {
-  const data = (
-    value && typeof value === "object" ? value : {}
-  ) as Partial<Profile>;
-  const p = (data.preferences || {}) as Partial<Preferences>;
-  const allowed: Format[] = ["Paperback", "Ebook", "Audiobook"];
-  const formats = Array.isArray(p.formats)
-    ? p.formats.filter((f) => allowed.includes(f))
-    : defaults.formats;
-  return {
-    preferences: {
-      ...defaults,
-      ...p,
-      formats: [...new Set(formats.length ? formats : defaults.formats)],
-    },
-    entries: data.entries || [],
-    customBooks: data.customBooks || [],
-    dismissedBookIds: Array.isArray(data.dismissedBookIds)
-      ? [...new Set(data.dismissedBookIds.filter((id) => typeof id === "string"))]
-      : [],
-  };
+    .sort(
+      (leftRecommendation, rightRecommendation) =>
+        rightRecommendation.score - leftRecommendation.score,
+    );
 }

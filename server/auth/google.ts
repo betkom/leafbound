@@ -1,5 +1,5 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
-import { z } from "zod";
+import { z as zod } from "zod";
 
 const googleKeys = createRemoteJWKSet(
   new URL("https://www.googleapis.com/oauth2/v3/certs"),
@@ -31,15 +31,15 @@ export function googleConfiguration() {
   }
 }
 
-const identity = z.object({
-  sub: z.string().min(1).max(255),
-  email: z
+const identity = zod.object({
+  sub: zod.string().min(1).max(255),
+  email: zod
     .string()
     .email()
     .max(254)
     .transform((value) => value.toLowerCase()),
-  email_verified: z.literal(true),
-  name: z.string().trim().min(1).optional(),
+  email_verified: zod.literal(true),
+  name: zod.string().trim().min(1).optional(),
 });
 
 export async function googleIdentity(
@@ -63,8 +63,8 @@ export async function googleIdentity(
     redirect: "error",
   });
   if (!response.ok) throw Error("Google token exchange failed.");
-  const tokens = z
-    .object({ id_token: z.string().max(20000) })
+  const tokens = zod
+    .object({ id_token: zod.string().max(20000) })
     .parse(await response.json());
   const { payload } = await jwtVerify(tokens.id_token, googleKeys, {
     algorithms: ["RS256"],

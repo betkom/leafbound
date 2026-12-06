@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z as zod } from "zod";
 import { getDb } from "../../db";
 import type { Book, BookDetails } from "./catalog";
 import {
@@ -7,32 +7,32 @@ import {
   normalizeSubjects,
 } from "./catalog-provider";
 
-const sourceSchema = z.object({
-  name: z.enum(["Open Library", "Google Books"]),
-  url: z.string().url(),
+const sourceSchema = zod.object({
+  name: zod.enum(["Open Library", "Google Books"]),
+  url: zod.string().url(),
 });
-const metadataSchema = z.object({
-  description: z.string().max(4000),
-  subjects: z.array(z.string().max(100)).max(100),
-  sources: z.array(sourceSchema),
-  fetchedAt: z.string().datetime().nullable(),
-  stale: z.boolean(),
-  notice: z.string().optional(),
+const metadataSchema = zod.object({
+  description: zod.string().max(4000),
+  subjects: zod.array(zod.string().max(100)).max(100),
+  sources: zod.array(sourceSchema),
+  fetchedAt: zod.string().datetime().nullable(),
+  stale: zod.boolean(),
+  notice: zod.string().optional(),
 });
-type Metadata = z.infer<typeof metadataSchema>;
-const description = z
-  .union([z.string(), z.object({ value: z.string() })])
+type Metadata = zod.infer<typeof metadataSchema>;
+const description = zod
+  .union([zod.string(), zod.object({ value: zod.string() })])
   .optional();
-const workSchema = z.object({
-  key: z.string().regex(/^\/works\/OL\d+W$/),
+const workSchema = zod.object({
+  key: zod.string().regex(/^\/works\/OL\d+W$/),
   description,
-  subjects: z.array(z.string()).optional(),
+  subjects: zod.array(zod.string()).optional(),
 });
-const editionSchema = z.object({
+const editionSchema = zod.object({
   description,
-  subjects: z.array(z.string()).optional(),
-  works: z
-    .array(z.object({ key: z.string().regex(/^\/works\/OL\d+W$/) }))
+  subjects: zod.array(zod.string()).optional(),
+  works: zod
+    .array(zod.object({ key: zod.string().regex(/^\/works\/OL\d+W$/) }))
     .optional(),
 });
 const pending = new Map<string, Promise<Metadata>>();
@@ -154,7 +154,7 @@ async function refresh(book: Book, cached?: Metadata): Promise<Metadata> {
       const raw = await fetchJson(url);
       const items = volumeId
         ? [raw]
-        : z.object({ items: z.array(z.unknown()).default([]) }).parse(raw)
+        : zod.object({ items: zod.array(zod.unknown()).default([]) }).parse(raw)
             .items;
       let matched = false;
       for (const item of items) {
@@ -165,7 +165,8 @@ async function refresh(book: Book, cached?: Metadata): Promise<Metadata> {
           volumeId
             ? volume.id !== volumeId
             : !volume.volumeInfo.industryIdentifiers?.some(
-                (i) => i.identifier === book.isbn,
+                (industryIdentifier) =>
+                  industryIdentifier.identifier === book.isbn,
               )
         )
           continue;
@@ -199,7 +200,10 @@ async function refresh(book: Book, cached?: Metadata): Promise<Metadata> {
     subjects: normalizeSubjects([...subjects, ...(cached?.subjects || [])]),
     sources: [
       ...new Map(
-        [...sources, ...(cached?.sources || [])].map((s) => [s.url, s]),
+        [...sources, ...(cached?.sources || [])].map((source) => [
+          source.url,
+          source,
+        ]),
       ).values(),
     ],
     fetchedAt: fresh

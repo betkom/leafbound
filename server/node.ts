@@ -1,89 +1,35 @@
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
+import { readHttpRequest } from "./http/request";
+import { writeHttpResponse } from "./http/response";
+import { serveStaticFile } from "./http/static-files";
 import { handleApi, secureResponse } from "./router";
-const root = path.resolve("dist/client");
-const mime: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ttf": "font/ttf",
-  ".woff2": "font/woff2",
-  ".webp": "image/webp",
-};
-const server = createServer(async (req, res) => {
+
+const server = createServer(async (incomingRequest, outgoingResponse) => {
   try {
     const origin =
-      process.env.APP_ORIGIN || `http://${req.headers.host || "localhost"}`;
-    const url = new URL(req.url || "/", origin);
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers))
-      if (value)
-        headers.set(key, Array.isArray(value) ? value.join(", ") : value);
-    let size = 0;
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) {
-      const data = Buffer.from(chunk);
-      size += data.length;
-      if (size > 1500000) {
-        res.writeHead(413);
-        res.end("Request too large");
-        return;
-      }
-      chunks.push(data);
-    }
-    const request = new Request(url, {
-      method: req.method,
-      headers,
-      ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
+      process.env.APP_ORIGIN ||
+      `http://${incomingRequest.headers.host || "localhost"}`;
+    const url = new URL(incomingRequest.url || "/", origin);
+    const request = await readHttpRequest(incomingRequest, url, () => {
+      outgoingResponse.writeHead(413);
+      outgoingResponse.end("Request too large");
     });
-    let response: Response;
-    if (url.pathname.startsWith("/api/")) response = await handleApi(request);
-    else {
-      const requested = path.resolve(
-        root,
-        "." + decodeURIComponent(url.pathname),
-      );
-      // Resolve the actual document before choosing its media type.
-      const file =
-        requested === root ? path.join(root, "index.html") : requested;
-      if (!file.startsWith(root + path.sep) && file !== root) {
-        res.writeHead(404);
-        res.end();
-        return;
-      }
-      try {
-        const bytes = await readFile(file);
-        response = new Response(bytes, {
-          headers: {
-            "Content-Type":
-              mime[path.extname(file)] || "application/octet-stream",
-            "Cache-Control": file.includes("/assets/")
-              ? "public,max-age=31536000,immutable"
-              : "no-cache",
-          },
-        });
-      } catch {
-        response = new Response(await readFile(path.join(root, "index.html")), {
-          headers: {
-            "Content-Type": "text/html; charset=utf-8",
-            "Cache-Control": "no-cache",
-          },
-        });
-      }
+    if (!request) return;
+
+    const response = url.pathname.startsWith("/api/")
+      ? await handleApi(request)
+      : await serveStaticFile(url);
+    if (!response) {
+      outgoingResponse.writeHead(404);
+      outgoingResponse.end();
+      return;
     }
-    response = secureResponse(response);
-    const responseHeaders: Record<string, string | string[]> =
-      Object.fromEntries(response.headers);
-    const cookies = response.headers.getSetCookie();
-    if (cookies.length) responseHeaders["set-cookie"] = cookies;
-    res.writeHead(response.status, responseHeaders);
-    res.end(Buffer.from(await response.arrayBuffer()));
+    await writeHttpResponse(outgoingResponse, secureResponse(response));
   } catch {
-    res.writeHead(500, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: "The request could not be completed." }));
+    outgoingResponse.writeHead(500, { "Content-Type": "application/json" });
+    outgoingResponse.end(
+      JSON.stringify({ error: "The request could not be completed." }),
+    );
   }
 });
 const port = process.env.PORT === undefined ? 3001 : Number(process.env.PORT);
